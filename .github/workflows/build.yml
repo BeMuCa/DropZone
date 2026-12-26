@@ -26,6 +26,13 @@ jobs:
       - name: Build
         run: dotnet build DropZone.slnx --configuration Release --no-restore
 
+      - name: Fetch the official LocalSend CLI for the interop tests
+        run: |
+          gh release download v1.19.1 -R localsend/localsend -p 'LocalSend-CLI-*-windows-x86-64.exe' -O "$env:RUNNER_TEMP\localsend-cli.exe"
+          "LOCALSEND_CLI=$env:RUNNER_TEMP\localsend-cli.exe" >> $env:GITHUB_ENV
+        env:
+          GH_TOKEN: ${{ github.token }}
+
       - name: Test
         run: dotnet test DropZone.slnx --configuration Release --no-build --verbosity normal
 

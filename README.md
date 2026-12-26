@@ -50,10 +50,12 @@ entry. Everything DropZone writes lives in exactly two places:
 
 The tray icon opens a panel in the corner with four tabs.
 
-- **Send** — pick a device, add files (button or drag-and-drop), Send. The text box below
+- **Send** — pick a device, add files or folders (button or drag-and-drop), Send. **Scan** also
+  asks every address around yours, and **IP…** adds a device by hand. The text box below
   sends a plain message; `run <script>` starts a script on the other device.
-- **Receive** — the on/off switch and a history grouped per transfer, tagged 📱 or 🖥 by
-  sender and clickable to open the files.
+- **Receive** — the on/off switch, whether to accept automatically or ask first, an optional
+  PIN, and a history with names, size and date. Click an entry to open the files, or to copy
+  a message.
 - **iPhone** — Scan, then choose what to import. Split into photos and videos, newest first.
 - **Scripts** — everything in `Scripts/`, each with a parameter box, Run, Edit and a
   per-script Remote toggle.
@@ -82,10 +84,12 @@ Send **`help`** and DropZone texts back the list of everything you are allowed t
 
 ### What may run
 
-Two things must both be true before anything executes:
+Three things must all be true before anything executes:
 
 1. **Remote start** is on in the Scripts tab (off by default)
 2. that specific script has **Remote** ticked (off by default)
+3. the device is **paired**. The first time one asks, DropZone asks you; its certificate is
+   remembered, so another device cannot pass itself off as it
 
 Anything else is an ordinary message. A word matching no enabled script does nothing, and
 only the **first line** is ever considered, so a pasted document cannot smuggle a command in
@@ -239,16 +243,17 @@ The status line at the bottom of the panel shows which addresses are actually jo
 - One transfer session at a time; a second concurrent request gets `409`.
 - Peers use self-signed certificates by design — the protocol pins trust to the
   certificate's SHA-256 ("fingerprint") rather than a CA chain.
-- Remote script execution is off by default at two independent levels.
+- This PC's own certificate is kept in `%APPDATA%\DropZone\identity.pfx`. Both sides check the
+  other's fingerprint against the certificate actually presented.
+- Remote script execution is off by default at two independent levels, and limited to paired
+  devices. Batch scripts refuse arguments containing `& | < > ^ %`, which `cmd` would execute.
 
 ## Known gaps
 
 - The cable path's `MediaDevicesPhoneSource` has **not** been verified against a real
   unlocked iPhone yet. Everything above it is covered by tests using a fake source.
-- Interoperability with the official LocalSend apps is **untested** — the transfer tests
-  run DropZone against DropZone.
-- No PIN support on incoming transfers, and no per-transfer accept prompt in the UI
-  (`ApproveTransfer` exists as a hook, defaulting to accept).
+- Interoperability is tested against the official LocalSend **CLI**, not against the phone apps.
+  Set `LOCALSEND_CLI` to its path to run those tests locally.
 - `list_remote_scripts` and `run_remote_script` have **not** been exercised against a second
   device. The reply plumbing they rely on — asking a peer and matching its answer back to the
   question — has only been tested through its failure path.
