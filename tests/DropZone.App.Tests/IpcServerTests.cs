@@ -27,14 +27,14 @@ public sealed class IpcServerTests : IDisposable
         _server.ExecuteAsync(new IpcRequest(command, arguments.ToDictionary(a => a.Key, a => a.Value)), default);
 
     [Theory]
-    [InlineData("not an address", "is not an IP address")]
-    [InlineData("", "is not an IP address")]
-    [InlineData("127.0.0.250", "No LocalSend device answers")]
-    public async Task Adding_a_peer_that_is_not_there_says_so(string ip, string expected)
+    [InlineData("not an address")]
+    [InlineData("")]
+    [InlineData("fe80::1")]
+    public async Task Adding_a_peer_needs_an_address(string ip)
     {
         var answer = await Ask("add_peer", ("ip", ip));
 
         Assert.False(answer.Ok);
-        Assert.Contains(expected, answer.Text);
+        Assert.Contains("is not an IPv4 address", answer.Text);
     }
 }

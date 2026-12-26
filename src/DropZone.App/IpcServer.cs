@@ -119,13 +119,13 @@ public sealed class IpcServer(TransferService service) : IDisposable
 
             case "add_peer":
             {
-                if (!System.Net.IPAddress.TryParse(request.Argument("ip"), out var address))
-                    return new IpcResponse(false, $"\"{request.Argument("ip")}\" is not an IP address.");
+                if (!PeerProbe.TryParseAddress(request.Argument("ip"), out var address))
+                    return new IpcResponse(false, $"\"{request.Argument("ip")}\" is not an IPv4 address.");
 
                 var peer = await service.AddPeerAsync(address);
 
                 return peer is null
-                    ? new IpcResponse(false, $"No LocalSend device answers at {address}.")
+                    ? new IpcResponse(false, $"No other LocalSend device answers at {address}.")
                     : new IpcResponse(true, $"Added {peer.Alias} ({peer.Address}).");
             }
 
@@ -233,7 +233,7 @@ public sealed class IpcServer(TransferService service) : IDisposable
         peers.Count == 0
             ? "No peers are visible."
             : $"{peers.Count} peer(s):\n" + string.Join("\n", peers.Select(p =>
-                $"{p.Alias,-20} {p.Address}:{p.Port}  {p.Protocol}  {p.Fingerprint[..12]}"));
+                $"{p.Alias,-20} {p.Address}:{p.Port}  {p.Protocol}  {p.ShortFingerprint}"));
 
     Peer Resolve(string? key)
     {

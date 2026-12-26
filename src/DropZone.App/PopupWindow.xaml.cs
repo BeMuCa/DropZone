@@ -147,14 +147,14 @@ public partial class PopupWindow : Window
         var text = await AskWindow.ShowAsync("IP address of the device:", "Add", withInput: true);
         if (string.IsNullOrWhiteSpace(text)) return;
 
-        if (!System.Net.IPAddress.TryParse(text.Trim(), out var address))
+        if (!PeerProbe.TryParseAddress(text, out var address))
         {
-            StatusLine.Text = $"\"{text}\" is not an IP address";
+            StatusLine.Text = $"\"{text}\" is not an IPv4 address";
             return;
         }
 
         var peer = await _service.AddPeerAsync(address);
-        StatusLine.Text = peer is null ? $"No LocalSend device answers at {address}" : $"Added {peer.Alias}";
+        StatusLine.Text = peer is null ? $"No other LocalSend device answers at {address}" : $"Added {peer.Alias}";
     }
 
     // ---------- history ----------

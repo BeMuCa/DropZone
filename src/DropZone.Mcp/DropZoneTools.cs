@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.ComponentModel;
-using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using DropZone.Core;
@@ -122,21 +121,21 @@ public static class DropZoneTools
     }
 
     [McpServerTool(Name = "add_peer")]
-    [Description("Add a device by its IP address, for networks where discover_peers does not find it. Afterwards the other tools know it by the alias this returns.")]
+    [Description("Add a device by its IPv4 address, for networks where discover_peers does not find it. Afterwards the other tools know it by the alias this returns.")]
     public static async Task<string> AddPeer(
         [Description("IP address of the device, for example 192.168.1.20.")] string ip,
         CancellationToken cancellationToken = default)
     {
-        if (!IPAddress.TryParse(ip.Trim(), out var address)) return $"\"{ip}\" is not an IP address.";
-
-        var answer = await AppBridge.AskAsync("add_peer", new() { ["ip"] = ip.Trim() }, cancellationToken);
-        if (answer is not null) return AppBridge.Text(answer);
+        if (!PeerProbe.TryParseAddress(ip, out var address)) return $"\"{ip}\" is not an IPv4 address.";
 
         var peer = await new PeerProbe(Self(), Identity).FindAsync(address);
-        if (peer is null) return $"No LocalSend device answers at {address}.";
+        if (peer is null) return $"No other LocalSend device answers at {address}.";
 
+        // Kept here as well as in the app, so it is still known after the app is closed.
         AddedByAddress[peer.Fingerprint] = peer;
-        return $"Added {peer.Alias} ({peer.Address}).";
+
+        var answer = await AppBridge.AskAsync("add_peer", new() { ["ip"] = ip.Trim() }, cancellationToken);
+        return answer is not null ? AppBridge.Text(answer) : $"Added {peer.Alias} ({peer.Address}).";
     }
 
     [McpServerTool(Name = "send_files")]
@@ -393,7 +392,7 @@ public static class DropZoneTools
 
     static string Describe(IReadOnlyList<Peer> peers) =>
         $"{peers.Count} peer(s):\n" + string.Join("\n", peers.Select(peer =>
-            $"{peer.Alias,-20} {peer.Address}:{peer.Port}  {peer.Protocol}  {peer.Fingerprint[..12]}"));
+            $"{peer.Alias,-20} {peer.Address}:{peer.Port}  {peer.Protocol}  {peer.ShortFingerprint}"));
 
     /// <summary>Devices added by address while the app is closed; discovery alone would not find them again.</summary>
     static readonly ConcurrentDictionary<string, Peer> AddedByAddress = new();

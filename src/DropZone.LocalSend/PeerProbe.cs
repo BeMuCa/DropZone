@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using System.Net.Http.Json;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
@@ -41,9 +42,27 @@ public sealed class PeerProbe(DeviceInfo self, X509Certificate2 identity)
         }
     }
 
-    /// <summary>Asks one address over https and, for devices with encryption switched off, over http.</summary>
-    public async Task<Peer?> FindAsync(IPAddress address, int port = LocalSendProtocol.DefaultPort) =>
-        await AskAsync(address, port) ?? await AskAsync(address, port, "http");
+    /// <summary>
+    /// A complete IPv4 address, which is all discovery handles. IPAddress alone would also take
+    /// "192.168.120" and quietly mean 192.168.0.120.
+    /// </summary>
+    public static bool TryParseAddress(string? text, out IPAddress address) =>
+        IPAddress.TryParse(text?.Trim(), out address!) &&
+        address.AddressFamily == AddressFamily.InterNetwork && address.ToString() == text!.Trim();
+
+    /// <summary>
+    /// Asks one address over https and, for devices with encryption switched off, over http. This PC
+    /// itself and a device without a fingerprint do not count: neither can be sent to.
+    /// </summary>
+    public async Task<Peer?> FindAsync(IPAddress address, int port = LocalSendProtocol.DefaultPort)
+    {
+        var peer = await AskAsync(address, port) ?? await AskAsync(address, port, "http");
+
+        return peer is null || peer.Fingerprint.Length == 0 ||
+               peer.Fingerprint.Equals(self.Fingerprint, StringComparison.OrdinalIgnoreCase)
+            ? null
+            : peer;
+    }
 
     /// <summary>Asks every other address in the /24 around each given one.</summary>
     public async Task<IReadOnlyList<Peer>> ScanSubnetsAsync(

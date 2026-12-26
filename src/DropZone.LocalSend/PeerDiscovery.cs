@@ -10,6 +10,9 @@ namespace DropZone.LocalSend;
 public sealed record Peer(string Alias, string Fingerprint, IPAddress Address, int Port, string Protocol)
 {
     public string BaseUrl => $"{Protocol}://{Address}:{Port}";
+
+    /// <summary>Enough of the fingerprint to tell devices apart in a list.</summary>
+    public string ShortFingerprint => Fingerprint.Length > 12 ? Fingerprint[..12] : Fingerprint;
 }
 
 /// <summary>
