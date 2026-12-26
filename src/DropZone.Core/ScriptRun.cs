@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 
 namespace DropZone.Core;
 
@@ -17,14 +18,18 @@ public sealed class ScriptRun
     static readonly TimeSpan DrainGrace = TimeSpan.FromSeconds(1);
 
     readonly Process _process;
+    readonly Task _connected;
+    readonly Stream[] _outputs;
     readonly OutputTail _output = new();
     volatile bool _stopped;
 
-    internal ScriptRun(ScriptInfo script, string? arguments, Process process)
+    internal ScriptRun(ScriptInfo script, string? arguments, Process process, Task connected, params Stream[] outputs)
     {
         Script = script;
         Arguments = string.IsNullOrWhiteSpace(arguments) ? null : arguments.Trim();
         _process = process;
+        _connected = connected;
+        _outputs = outputs;
         Completion = Task.Run(WatchAsync);
     }
 
@@ -50,28 +55,25 @@ public sealed class ScriptRun
         : ExitCode == 0 ? "finished"
         : $"failed, exit code {ExitCode}";
 
-    /// <summary>Ends the script and everything it started.</summary>
-    public void Stop()
+    /// <summary>Ends the script and everything it started. False when it had already ended, or could not be ended.</summary>
+    public bool Stop()
     {
-        if (!IsRunning) return;
-
         try
         {
-            if (_process.HasExited) return;
-            _stopped = true;
+            if (!IsRunning || _process.HasExited) return false;
+            _stopped = true; // before the kill, so that whoever waits for the end sees why
             _process.Kill(entireProcessTree: true);
+            return true;
         }
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or AggregateException)
         {
-            // It ended by itself in the meantime, which is what was asked for.
+            return _stopped = false;
         }
     }
 
     async Task WatchAsync()
     {
-        var drained = Task.WhenAll(
-            DrainAsync(_process.StandardOutput.BaseStream),
-            DrainAsync(_process.StandardError.BaseStream));
+        var drained = Task.WhenAll(_outputs.Select(DrainAsync));
 
         await _process.WaitForExitAsync();
         await Task.WhenAny(drained, Task.Delay(DrainGrace));
@@ -79,6 +81,9 @@ public sealed class ScriptRun
         ExitCode = _process.ExitCode;
         Ended = DateTime.Now;
         _ = drained.ContinueWith(_ => _process.Dispose(), TaskScheduler.Default);
+
+        // A batch file that never got to open its output will not do so any more.
+        foreach (var pipe in _outputs.OfType<NamedPipeServerStream>().Where(p => !p.IsConnected)) pipe.Dispose();
     }
 
     async Task DrainAsync(Stream stream)
@@ -86,12 +91,17 @@ public sealed class ScriptRun
         var chunk = new byte[4096];
         try
         {
+            await _connected;
             while (await stream.ReadAsync(chunk) is > 0 and var read)
                 _output.Append(chunk.AsSpan(0, read));
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
         {
             // The pipe broke with the process; what arrived before stays.
+        }
+        finally
+        {
+            stream.Dispose();
         }
     }
 }

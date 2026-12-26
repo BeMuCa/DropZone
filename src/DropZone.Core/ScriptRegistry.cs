@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Text.Json;
 
 namespace DropZone.Core;
@@ -184,26 +185,54 @@ public sealed class ScriptRegistry(
         var leadingArgs = parts.Length > 1 ? parts[1] + " " : "";
         var tail = string.IsNullOrWhiteSpace(arguments) ? "" : " " + arguments.Trim();
 
-        if (Path.GetFileNameWithoutExtension(executable).Equals("cmd", StringComparison.OrdinalIgnoreCase) &&
-            tail.IndexOfAny(CmdOperators) >= 0)
+        var isCmd = Path.GetFileNameWithoutExtension(executable).Equals("cmd", StringComparison.OrdinalIgnoreCase);
+        if (isCmd && tail.IndexOfAny(CmdOperators) >= 0)
             throw new ArgumentException($"Batch scripts do not take arguments containing {string.Join(' ', "&|<>^%")}");
 
         var info = new ProcessStartInfo(executable, $"{leadingArgs}\"{script.Path}\"{tail}")
         {
             UseShellExecute = false,
             CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            RedirectStandardInput = true,
             WorkingDirectory = Path.GetDirectoryName(script.Path)!
         };
 
+        return Remember(isCmd ? StartBatch(script, arguments, info, leadingArgs, tail) : Start(script, arguments, info));
+    }
+
+    static ScriptRun Start(ScriptInfo script, string? arguments, ProcessStartInfo info)
+    {
+        info.RedirectStandardOutput = info.RedirectStandardError = info.RedirectStandardInput = true;
         var process = Process.Start(info)!;
 
         // Nobody can type into it, and it must not read the MCP server's own input instead.
         process.StandardInput.Close();
 
-        return Remember(new ScriptRun(script, arguments, process));
+        return new ScriptRun(script, arguments, process, Task.CompletedTask,
+            process.StandardOutput.BaseStream, process.StandardError.BaseStream);
+    }
+
+    /// <summary>
+    /// Redirecting any stream takes the console input away as well, and then "timeout" refuses to
+    /// wait. So cmd itself sends the output of a batch file to us. It strips the outermost quotes.
+    /// </summary>
+    static ScriptRun StartBatch(ScriptInfo script, string? arguments, ProcessStartInfo info, string leadingArgs, string tail)
+    {
+        var name = $"DropZone.Run.{Guid.NewGuid():N}";
+        var output = new NamedPipeServerStream(
+            name, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+
+        info.Arguments = $"{leadingArgs}\"\"{script.Path}\"{tail} >\\\\.\\pipe\\{name} 2>&1\"";
+        try
+        {
+            // Listening before the start: a short batch file is gone again before we would get to it.
+            var connected = output.WaitForConnectionAsync();
+            return new ScriptRun(script, arguments, Process.Start(info)!, connected, output);
+        }
+        catch (Exception)
+        {
+            output.Dispose();
+            throw;
+        }
     }
 
     public static void OpenForEditing(ScriptInfo script) =>

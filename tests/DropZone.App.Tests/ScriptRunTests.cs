@@ -51,7 +51,16 @@ public sealed class ScriptRunTests : IDisposable
 
     [Fact]
     public async Task Reading_the_keyboard_does_not_hang() =>
-        Assert.Contains("after", (await Ended(Start("ask.cmd", "@set /p x=name?\r\n@echo after"))).Output);
+        Assert.Contains("after", (await Ended(Start("ask.ps1", "[Console]::In.ReadLine(); 'after'"))).Output);
+
+    [Fact]
+    public async Task A_batch_file_can_still_wait_and_take_quoted_arguments()
+    {
+        var run = await Ended(Start("a timer.cmd", "@timeout /t 2\r\n@echo rc %errorlevel% %1 %2", "\"two words\" last"));
+
+        Assert.EndsWith("rc 0 \"two words\" last\n", run.Output);
+        Assert.True(run.Ended - run.Started > TimeSpan.FromSeconds(1));
+    }
 
     [Fact]
     public async Task Stopping_ends_the_children_too()
@@ -61,12 +70,12 @@ public sealed class ScriptRunTests : IDisposable
         for (var i = 0; i < 100 && run.Output.Length == 0; i++) await Task.Delay(100);
         using var child = Process.GetProcessById(int.Parse(run.Output));
 
-        run.Stop();
+        Assert.True(run.Stop());
         await Ended(run);
 
         Assert.Equal("stopped", run.Status);
         Assert.True(child.WaitForExit(5000));
-        run.Stop(); // a second press is harmless
+        Assert.False(run.Stop());
     }
 
     [Fact]
@@ -84,9 +93,10 @@ public sealed class ScriptRunTests : IDisposable
     {
         var changes = 0;
         _registry.RunsChanged += () => Interlocked.Increment(ref changes);
-        var script = _registry.Create("n.cmd", "@exit /b 0");
+        var script = _registry.Create("n.cmd", "@echo %1");
 
-        for (var i = 0; i < 22; i++) await Ended(_registry.Run(script, i.ToString()));
+        for (var i = 0; i < 22; i++)
+            Assert.Equal($"{i}\n", (await Ended(_registry.Run(script, i.ToString()))).Output);
 
         Assert.Equal(20, _registry.RecentRuns.Count);
         Assert.Equal("21", _registry.RecentRuns[0].Arguments);
@@ -103,6 +113,20 @@ public sealed class ScriptRunTests : IDisposable
         Assert.StartsWith("…", lines[0]);
         Assert.StartsWith("zeile-ä-", lines[1]);
         Assert.Equal("zeile-ä-19999", lines[^2]);
+    }
+
+    [Theory]
+    [InlineData("x", "")]
+    [InlineData("x", "\r\n")]
+    [InlineData("€", "\n")]
+    public void One_endless_line_keeps_its_end(string piece, string ending)
+    {
+        var tail = new OutputTail();
+        tail.Append(Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(piece, 90_000)) + "END" + ending));
+
+        var text = tail.ToString();
+        Assert.EndsWith(piece + "END" + ending.Replace("\r", ""), text);
+        Assert.InRange(Encoding.UTF8.GetByteCount(text), OutputTail.Capacity - 10, OutputTail.Capacity + 50);
     }
 
     [Fact]

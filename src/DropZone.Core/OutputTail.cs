@@ -58,8 +58,12 @@ sealed class OutputTail
             var dropped = _dropped || _length > Capacity;
             if (_length > Capacity) kept = kept[^Capacity..];
 
-            // The cut fell somewhere inside a line, possibly inside a character.
-            if (dropped && kept.IndexOf((byte)'\n') is >= 0 and var newline) kept = kept[(newline + 1)..];
+            // The cut fell somewhere inside a line. That line goes, unless it is all there is.
+            if (dropped && kept.Length > 0)
+            {
+                if (kept[..^1].IndexOf((byte)'\n') is >= 0 and var newline) kept = kept[(newline + 1)..];
+                else while (kept.Length > 0 && (kept[0] & 0xC0) == 0x80) kept = kept[1..]; // rest of a UTF-8 character
+            }
 
             var text = new StringBuilder(dropped ? Dropped : "");
             while (kept.Length > 0)
