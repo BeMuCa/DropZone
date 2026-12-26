@@ -26,7 +26,7 @@ public interface IPhoneSource
     /// <summary>
     /// Walks the phone, handing back each media file as it is found. Streaming matters here:
     /// a full library is tens of thousands of MTP round-trips, so waiting for a complete list
-    /// means staring at nothing for minutes.
+    /// means staring at nothing for minutes. The newest month comes first, undated files last.
     /// </summary>
     void Scan(Action<MtpItem> onItem, IProgress<ScanProgress>? progress, CancellationToken cancellationToken);
 
@@ -43,6 +43,37 @@ public static class PhoneSourceExtensions
         var items = new List<MtpItem>();
         source.Scan(items.Add, progress, cancellationToken);
         return items;
+    }
+
+    /// <summary>
+    /// The newest files that match, at most <paramref name="limit"/> of them (0 for no limit). A scan
+    /// streams newest first, so it is cut short as soon as nothing further can match — that is what
+    /// keeps this to seconds instead of the minutes a full walk costs.
+    /// </summary>
+    public static IReadOnlyList<MtpItem> EnumerateNewest(
+        this IPhoneSource source,
+        MediaFilter filter,
+        int limit = 0,
+        IProgress<ScanProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var picked = new List<MtpItem>();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        try
+        {
+            source.Scan(item =>
+            {
+                if (filter.Matches(item)) picked.Add(item);
+                if (filter.IsPast(item) || (limit > 0 && picked.Count >= limit)) stop.Cancel();
+            }, progress, stop.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Expected: the walk was ended here, not by the caller.
+        }
+
+        return picked;
     }
 }
 

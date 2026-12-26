@@ -41,6 +41,10 @@ public sealed class PeerProbe(DeviceInfo self, X509Certificate2 identity)
         }
     }
 
+    /// <summary>Asks one address over https and, for devices with encryption switched off, over http.</summary>
+    public async Task<Peer?> FindAsync(IPAddress address, int port = LocalSendProtocol.DefaultPort) =>
+        await AskAsync(address, port) ?? await AskAsync(address, port, "http");
+
     /// <summary>Asks every other address in the /24 around each given one.</summary>
     public async Task<IReadOnlyList<Peer>> ScanSubnetsAsync(
         IEnumerable<IPAddress> localAddresses, CancellationToken cancellationToken = default)

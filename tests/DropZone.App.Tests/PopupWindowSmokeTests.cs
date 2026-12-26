@@ -8,6 +8,7 @@ namespace DropZone.App.Tests;
 /// catches malformed markup, missing resource keys and mistyped event handler names — none of
 /// which the compiler reports.
 /// </summary>
+[Collection("settings folder")]
 public class PopupWindowSmokeTests
 {
     static T OnStaThread<T>(Func<T> action)

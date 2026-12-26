@@ -325,7 +325,7 @@ public sealed class TransferService : IAsyncDisposable
     /// <summary>Adds a device by address. Null when no LocalSend device answers there.</summary>
     public async Task<Peer?> AddPeerAsync(System.Net.IPAddress address)
     {
-        var peer = await _probe.AskAsync(address) ?? await _probe.AskAsync(address, protocol: "http");
+        var peer = await _probe.FindAsync(address);
         if (peer is not null) _discovery?.Observe(peer);
         return peer;
     }

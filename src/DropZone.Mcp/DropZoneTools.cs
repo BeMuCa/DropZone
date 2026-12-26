@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
+using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using DropZone.Core;
@@ -50,19 +52,17 @@ public static class DropZoneTools
     }
 
     [McpServerTool(Name = "phone_scan")]
-    [Description("List media files on the attached iPhone, newest first. A whole library is thousands of files and takes minutes to walk, so the scan stops as soon as it has enough.")]
+    [Description("List media files on the attached iPhone with the month they are from, newest first. A whole library is thousands of files and takes minutes to walk, so the scan stops as soon as it has enough.")]
     public static string PhoneScan(
         [Description("How many files to list. Default 50.")] int limit = 50,
         CancellationToken cancellationToken = default)
     {
-        var found = TakeNewest(new MediaDevicesPhoneSource(), Math.Clamp(limit, 1, 1000), cancellationToken);
+        var found = new MediaDevicesPhoneSource().EnumerateNewest(
+            new MediaFilter(), Math.Clamp(limit, 1, 1000), cancellationToken: cancellationToken);
 
         if (found.Count == 0) return "No media found. Is the phone plugged in and unlocked?";
 
-        var lines = found.Select(item =>
-            $"{item.Name,-24} {item.Size,12:N0} bytes  {item.Modified:yyyy-MM-dd}  {item.Path}");
-
-        return $"{found.Count} file(s), newest first:\n{string.Join("\n", lines)}";
+        return $"{found.Count} file(s), newest first:\n{string.Join("\n", found.Select(item => item.Describe()))}";
     }
 
     [McpServerTool(Name = "phone_import")]
@@ -70,18 +70,28 @@ public static class DropZoneTools
     public static async Task<string> PhoneImport(
         [Description("Destination folder. Defaults to the DropZone iPhone folder.")] string? destination = null,
         [Description("Import only the newest N files. 0, the default, imports everything not yet imported and can take many minutes.")] int count = 0,
+        [Description("What to import: photos, videos or all. Default all.")] string kind = "all",
+        [Description("Import only files from this month on, for example 2025-08. The phone reports months, not days.")] string? since_month = null,
         CancellationToken cancellationToken = default)
     {
+        MediaFilter filter;
+        try
+        {
+            filter = MediaFilter.Parse(kind, since_month);
+        }
+        catch (ArgumentException ex)
+        {
+            return ex.Message;
+        }
+
         var source = new MediaDevicesPhoneSource();
         var target = destination ?? Config.PhotoFolder;
 
         // Share the tray app's ledger so an import here is not repeated there, and vice versa.
         var importer = new PhoneImporter(source, new FileImportLedger(Config.LedgerPath));
 
-        var result = count > 0
-            ? await importer.ImportAsync(
-                TakeNewest(source, count, cancellationToken), target, null, cancellationToken)
-            : await importer.ImportAsync(target, null, cancellationToken);
+        var result = await importer.ImportAsync(
+            source.EnumerateNewest(filter, count, cancellationToken: cancellationToken), target, null, cancellationToken);
 
         var report = $"into {target}\n" +
                      $"copied={result.Copied} skipped={result.Skipped} failed={result.Failed} bytes={result.BytesCopied:N0}";
@@ -111,11 +121,30 @@ public static class DropZoneTools
         return Describe(peers);
     }
 
+    [McpServerTool(Name = "add_peer")]
+    [Description("Add a device by its IP address, for networks where discover_peers does not find it. Afterwards the other tools know it by the alias this returns.")]
+    public static async Task<string> AddPeer(
+        [Description("IP address of the device, for example 192.168.1.20.")] string ip,
+        CancellationToken cancellationToken = default)
+    {
+        if (!IPAddress.TryParse(ip.Trim(), out var address)) return $"\"{ip}\" is not an IP address.";
+
+        var answer = await AppBridge.AskAsync("add_peer", new() { ["ip"] = ip.Trim() }, cancellationToken);
+        if (answer is not null) return AppBridge.Text(answer);
+
+        var peer = await new PeerProbe(Self(), Identity).FindAsync(address);
+        if (peer is null) return $"No LocalSend device answers at {address}.";
+
+        AddedByAddress[peer.Fingerprint] = peer;
+        return $"Added {peer.Alias} ({peer.Address}).";
+    }
+
     [McpServerTool(Name = "send_files")]
     [Description("Send files or whole folders from this PC to another device, matched on the alias or fingerprint that discover_peers reported.")]
     public static async Task<string> SendFiles(
         [Description("Alias or fingerprint of the receiving device.")] string peer,
         [Description("Full paths of the files or folders to send.")] string[] paths,
+        [Description("PIN shown on the receiving device, when it asks for one.")] string? pin = null,
         CancellationToken cancellationToken = default)
     {
         if (paths.Length == 0) return "No files given.";
@@ -125,7 +154,7 @@ public static class DropZoneTools
 
         var answer = await AppBridge.AskAsync(
             "send_files",
-            new() { ["peer"] = peer, ["paths"] = string.Join("\n", paths) },
+            new() { ["peer"] = peer, ["paths"] = string.Join("\n", paths), ["pin"] = pin ?? "" },
             cancellationToken);
 
         if (answer is not null) return AppBridge.Text(answer);
@@ -135,7 +164,7 @@ public static class DropZoneTools
 
         try
         {
-            await new LocalSendSender(Self(), Identity).SendAsync(match.Peer, paths, null, cancellationToken);
+            await new LocalSendSender(Self(), Identity).SendAsync(match.Peer, paths, null, cancellationToken, pin);
         }
         catch (SendRejectedException ex)
         {
@@ -154,16 +183,17 @@ public static class DropZoneTools
     public static async Task<string> SendText(
         [Description("Alias or fingerprint of the receiving device.")] string peer,
         [Description("The message to send.")] string text,
+        [Description("PIN shown on the receiving device, when it asks for one.")] string? pin = null,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(text)) return "Nothing to send.";
 
         var answer = await AppBridge.AskAsync(
-            "send_text", new() { ["peer"] = peer, ["text"] = text }, cancellationToken);
+            "send_text", new() { ["peer"] = peer, ["text"] = text, ["pin"] = pin ?? "" }, cancellationToken);
 
         if (answer is not null) return AppBridge.Text(answer);
 
-        return await SendTextStandaloneAsync(peer, text, cancellationToken);
+        return await SendTextStandaloneAsync(peer, text, cancellationToken, pin);
     }
 
     [McpServerTool(Name = "set_receiving")]
@@ -311,39 +341,15 @@ public static class DropZoneTools
         return entries.Count == 0 ? "No history yet." : $"[{string.Join(",", entries)}]";
     }
 
-    /// <summary>
-    /// Walks the phone only until enough files have been seen. The scan streams newest-first,
-    /// so stopping early is what keeps this to seconds instead of the ~8 minutes a full walk costs.
-    /// </summary>
-    static List<MtpItem> TakeNewest(IPhoneSource source, int limit, CancellationToken cancellationToken)
-    {
-        var picked = new List<MtpItem>();
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-
-        try
-        {
-            source.Scan(item =>
-            {
-                picked.Add(item);
-                if (picked.Count >= limit) stop.Cancel();
-            }, null, stop.Token);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            // Expected: we stopped the walk ourselves once we had enough.
-        }
-
-        return picked;
-    }
-
-    static async Task<string> SendTextStandaloneAsync(string peer, string text, CancellationToken cancellationToken)
+    static async Task<string> SendTextStandaloneAsync(
+        string peer, string text, CancellationToken cancellationToken, string? pin = null)
     {
         var match = await ResolveStandaloneAsync(peer, cancellationToken);
         if (match.Peer is null) return match.Problem!;
 
         try
         {
-            await new LocalSendSender(Self(), Identity).SendTextAsync(match.Peer, text, cancellationToken);
+            await new LocalSendSender(Self(), Identity).SendTextAsync(match.Peer, text, cancellationToken, pin);
         }
         catch (SendRejectedException ex)
         {
@@ -360,7 +366,8 @@ public static class DropZoneTools
     static async Task<(Peer? Peer, string? Problem)> ResolveStandaloneAsync(
         string key, CancellationToken cancellationToken)
     {
-        var (peers, bindFailure) = await FindPeersAsync(3, cancellationToken);
+        var (found, bindFailure) = await FindPeersAsync(3, cancellationToken);
+        var peers = found.UnionBy(AddedByAddress.Values, peer => peer.Fingerprint).ToList();
 
         var match = peers.FirstOrDefault(candidate =>
             candidate.Alias.Equals(key, StringComparison.OrdinalIgnoreCase) ||
@@ -388,6 +395,9 @@ public static class DropZoneTools
     static string Describe(IReadOnlyList<Peer> peers) =>
         $"{peers.Count} peer(s):\n" + string.Join("\n", peers.Select(peer =>
             $"{peer.Alias,-20} {peer.Address}:{peer.Port}  {peer.Protocol}  {peer.Fingerprint[..12]}"));
+
+    /// <summary>Devices added by address while the app is closed; discovery alone would not find them again.</summary>
+    static readonly ConcurrentDictionary<string, Peer> AddedByAddress = new();
 
     static DeviceInfo Self() => new()
     {

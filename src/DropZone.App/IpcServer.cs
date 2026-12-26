@@ -89,7 +89,8 @@ public sealed class IpcServer(TransferService service) : IDisposable
         }
     }
 
-    async Task<IpcResponse> ExecuteAsync(IpcRequest request, CancellationToken token)
+    /// <summary>What a request does, apart from the pipe it arrives on.</summary>
+    public async Task<IpcResponse> ExecuteAsync(IpcRequest request, CancellationToken token)
     {
         switch (request.Command)
         {
@@ -116,6 +117,18 @@ public sealed class IpcServer(TransferService service) : IDisposable
                 return new IpcResponse(true, Describe(service.Peers));
             }
 
+            case "add_peer":
+            {
+                if (!System.Net.IPAddress.TryParse(request.Argument("ip"), out var address))
+                    return new IpcResponse(false, $"\"{request.Argument("ip")}\" is not an IP address.");
+
+                var peer = await service.AddPeerAsync(address);
+
+                return peer is null
+                    ? new IpcResponse(false, $"No LocalSend device answers at {address}.")
+                    : new IpcResponse(true, $"Added {peer.Alias} ({peer.Address}).");
+            }
+
             case "receive":
             {
                 var on = request.Argument("on")?.Equals("true", StringComparison.OrdinalIgnoreCase) ?? false;
@@ -135,7 +148,7 @@ public sealed class IpcServer(TransferService service) : IDisposable
                 var missing = paths.Where(p => !Path.Exists(p)).ToList();
                 if (missing.Count > 0) return new IpcResponse(false, $"Not found: {string.Join(", ", missing)}");
 
-                await service.SendAsync(peer, paths, null);
+                await service.SendAsync(peer, paths, null, pin: request.Argument("pin"));
 
                 return new IpcResponse(true, $"Sent {paths.Length} file(s) to {peer.Alias} ({peer.Address}).");
             }
@@ -147,7 +160,7 @@ public sealed class IpcServer(TransferService service) : IDisposable
 
                 if (string.IsNullOrWhiteSpace(text)) return new IpcResponse(false, "Nothing to send.");
 
-                await service.SendTextAsync(peer, text);
+                await service.SendTextAsync(peer, text, pin: request.Argument("pin"));
 
                 return new IpcResponse(true, $"Sent to {peer.Alias}: {text}");
             }

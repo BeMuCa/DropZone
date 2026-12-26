@@ -129,11 +129,12 @@ If Claude runs inside WSL, point it at the same file through the drive mount ins
 |---|---|
 | `dropzone_status` | is the app running, is it receiving, which alias and folders are in use |
 | `phone_status` | whether an iPhone is attached and unlocked |
-| `phone_scan` | list media newest-first, stopping once it has `limit` files |
-| `phone_import` | copy photos and videos into dated folders |
+| `phone_scan` | list media newest-first with their month, stopping once it has `limit` files |
+| `phone_import` | copy photos and videos into dated folders, optionally only one `kind` and only `since_month` (2025-08) |
 | `discover_peers` | find the PCs and phones on this network |
-| `send_files` | send files to a peer, matched on alias or fingerprint |
-| `send_text` | send a message — the Send tab's message box |
+| `add_peer` | add a device by IP address, when discovery does not find it |
+| `send_files` | send files to a peer, matched on alias or fingerprint, with a `pin` if it wants one |
+| `send_text` | send a message — the Send tab's message box; takes a `pin` too |
 | `set_receiving` | the Receive tab's on/off switch |
 | `transfer_history` | the transfers the tray app has recorded |
 | `list_scripts` | this PC's scripts, and which are ticked for remote start |
