@@ -58,7 +58,7 @@ public sealed class PeerProbe(DeviceInfo self, X509Certificate2 identity)
     {
         var peer = await AskAsync(address, port) ?? await AskAsync(address, port, "http");
 
-        return peer is null || peer.Fingerprint.Length == 0 ||
+        return peer is null || string.IsNullOrEmpty(peer.Fingerprint) ||
                peer.Fingerprint.Equals(self.Fingerprint, StringComparison.OrdinalIgnoreCase)
             ? null
             : peer;

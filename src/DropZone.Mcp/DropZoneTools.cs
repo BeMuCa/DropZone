@@ -121,7 +121,7 @@ public static class DropZoneTools
     }
 
     [McpServerTool(Name = "add_peer")]
-    [Description("Add a device by its IPv4 address, for networks where discover_peers does not find it. Afterwards the other tools know it by the alias this returns.")]
+    [Description("Add a device by its IPv4 address, for networks where discover_peers does not find it. Afterwards the other tools know it by the alias this returns; add it again after DropZone was restarted.")]
     public static async Task<string> AddPeer(
         [Description("IP address of the device, for example 192.168.1.20.")] string ip,
         CancellationToken cancellationToken = default)
