@@ -1,4 +1,7 @@
 using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
 using DropZone.Core;
 
 namespace DropZone.App.Tests;
@@ -66,6 +69,69 @@ public class PopupWindowSmokeTests
         {
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
         }
+    }
+
+    /// <summary>Lays one tab out without showing the window, so its row templates are really built.</summary>
+    static FrameworkElement LayOut(PopupWindow window, int tab)
+    {
+        window.Tabs.SelectedIndex = tab;
+        var content = (FrameworkElement)window.Content;
+        content.Measure(new Size(430, 640));
+        content.Arrange(new Rect(0, 0, 430, 640));
+        content.UpdateLayout();
+        return content;
+    }
+
+    static IEnumerable<T> Find<T>(DependencyObject parent) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T found) yield return found;
+            foreach (var deeper in Find<T>(child)) yield return deeper;
+        }
+    }
+
+    static T WithWindow<T>(Func<TransferService, PopupWindow, T> check)
+    {
+        var root = Directory.CreateTempSubdirectory("dropzone-smoke-").FullName;
+
+        try
+        {
+            return OnStaThread(() =>
+            {
+                var service = new TransferService(TempSettings(root));
+                var window = new PopupWindow(service);
+                try { return check(service, window); }
+                finally { window.Close(); }
+            });
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    [Fact]
+    public void A_run_is_listed_with_a_stop_button_until_it_has_ended()
+    {
+        var (before, after, detail) = WithWindow((service, window) =>
+        {
+            var run = service.Scripts.Run(service.Scripts.Create("wait.cmd", "@ping -n 30 127.0.0.1"));
+            window.RefreshRuns();
+            var stop = Find<Button>(LayOut(window, 3)).Single(b => b.Content is "Stop");
+            var visible = stop.Visibility;
+
+            run.Stop();
+            run.Completion.Wait(TimeSpan.FromSeconds(10));
+            window.RefreshRuns();
+            LayOut(window, 3);
+            return (visible, stop.Visibility, ((RunRow)stop.Tag).Detail);
+        });
+
+        Assert.Equal(Visibility.Visible, before);
+        Assert.Equal(Visibility.Collapsed, after);
+        Assert.StartsWith("stopped", detail);
     }
 
     [Fact]

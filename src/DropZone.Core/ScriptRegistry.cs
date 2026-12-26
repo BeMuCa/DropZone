@@ -145,7 +145,35 @@ public sealed class ScriptRegistry(
         return $"{prefix} \"{script.Path}\"{tail}".TrimStart();
     }
 
-    public Process? Run(ScriptInfo script, string? arguments = null)
+    const int RunsKept = 20;
+
+    readonly Lock _runsGate = new();
+    readonly List<ScriptRun> _runs = [];
+
+    /// <summary>The last runs, newest first. One that is still going is never dropped from the list.</summary>
+    public IReadOnlyList<ScriptRun> RecentRuns
+    {
+        get { lock (_runsGate) return _runs.ToList(); }
+    }
+
+    /// <summary>A run started or ended. Raised on any thread.</summary>
+    public event Action? RunsChanged;
+
+    ScriptRun Remember(ScriptRun run)
+    {
+        lock (_runsGate)
+        {
+            _runs.Insert(0, run);
+            for (var i = _runs.Count - 1; i >= RunsKept; i--)
+                if (!_runs[i].IsRunning) _runs.RemoveAt(i);
+        }
+
+        RunsChanged?.Invoke();
+        run.Completion.ContinueWith(_ => RunsChanged?.Invoke(), TaskScheduler.Default);
+        return run;
+    }
+
+    public ScriptRun Run(ScriptInfo script, string? arguments = null)
     {
         if (!_interpreters.TryGetValue(script.Extension, out var prefix) || string.IsNullOrWhiteSpace(prefix))
             throw new InvalidOperationException(
@@ -164,10 +192,18 @@ public sealed class ScriptRegistry(
         {
             UseShellExecute = false,
             CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
             WorkingDirectory = Path.GetDirectoryName(script.Path)!
         };
 
-        return Process.Start(info);
+        var process = Process.Start(info)!;
+
+        // Nobody can type into it, and it must not read the MCP server's own input instead.
+        process.StandardInput.Close();
+
+        return Remember(new ScriptRun(script, arguments, process));
     }
 
     public static void OpenForEditing(ScriptInfo script) =>

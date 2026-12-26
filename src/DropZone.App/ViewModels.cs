@@ -127,6 +127,38 @@ public sealed class ScriptRow(ScriptInfo info, ScriptRegistry registry) : Notifi
         registry.CommandLineFor(Info, string.IsNullOrWhiteSpace(_arguments) ? null : _arguments);
 }
 
+/// <summary>One line under "Last runs". Refresh re-reads a run that is still going.</summary>
+public sealed class RunRow(ScriptRun run) : Notifier
+{
+    public ScriptRun Run { get; } = run;
+
+    public string Title => Run.Arguments is null ? Run.Script.DisplayName : $"{Run.Script.DisplayName} {Run.Arguments}";
+
+    public string Detail
+    {
+        get
+        {
+            var seconds = (int)((Run.Ended ?? DateTime.Now) - Run.Started).TotalSeconds;
+            return $"{Run.Status} · {Run.Started:HH:mm:ss} · {seconds} s";
+        }
+    }
+
+    public string Output => Run.Output is { Length: > 0 } text ? text : "(no output)";
+
+    public bool IsRunning => Run.IsRunning;
+
+    /// <summary>What the row last showed; it still has to be refreshed once after its run ended.</summary>
+    public bool ShownRunning { get; private set; } = true;
+
+    public void Refresh()
+    {
+        ShownRunning = IsRunning;
+        Raise(nameof(Detail));
+        Raise(nameof(Output));
+        Raise(nameof(IsRunning));
+    }
+}
+
 /// <summary>One editable extension-to-interpreter mapping.</summary>
 public sealed class InterpreterRow(string extension, string command, Action<string, string> onChanged) : Notifier
 {

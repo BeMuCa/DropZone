@@ -8,6 +8,7 @@
         AllowDrop="True">
 
     <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="VisibleIf"/>
         <SolidColorBrush x:Key="Surface" Color="#1E1F22"/>
         <SolidColorBrush x:Key="SurfaceAlt" Color="#2A2C30"/>
         <SolidColorBrush x:Key="SurfaceRow" Color="#33363B"/>
@@ -535,6 +536,41 @@
                                 </ItemsControl>
                                 <TextBlock x:Name="NoScriptsText" Style="{StaticResource Muted}"
                                            Text="No scripts yet — drop .ps1, .py or .bat files into the Scripts folder"/>
+
+                                <Expander Header="Last runs" Foreground="#9AA0A6" FontSize="11" Margin="0,10,0,0"
+                                          IsExpanded="True">
+                                    <StackPanel Margin="0,6,0,0">
+                                        <ItemsControl x:Name="RunList">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid Margin="0,0,0,6">
+                                                        <Expander Foreground="#9AA0A6">
+                                                            <Expander.Header>
+                                                                <StackPanel Margin="0,0,60,0">
+                                                                    <TextBlock Text="{Binding Title}" Foreground="#F0F2F5"
+                                                                               TextTrimming="CharacterEllipsis"/>
+                                                                    <TextBlock Text="{Binding Detail}" FontSize="10"/>
+                                                                </StackPanel>
+                                                            </Expander.Header>
+                                                            <TextBox Text="{Binding Output, Mode=OneWay}"
+                                                                     IsReadOnly="True" Background="#26282C"
+                                                                     Foreground="#9AA0A6" FontFamily="Consolas"
+                                                                     FontSize="10" BorderThickness="0" Padding="7,5"
+                                                                     TextWrapping="Wrap" MaxHeight="160"
+                                                                     VerticalScrollBarVisibility="Auto"
+                                                                     Margin="0,4,0,0"/>
+                                                        </Expander>
+                                                        <Button Content="Stop" Style="{StaticResource Ghost}" Tag="{Binding}"
+                                                                HorizontalAlignment="Right" VerticalAlignment="Top"
+                                                                Visibility="{Binding IsRunning, Converter={StaticResource VisibleIf}}"
+                                                                Click="StopRun_Click"/>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <TextBlock x:Name="NoRunsText" Style="{StaticResource Muted}" Text="Nothing has run yet"/>
+                                    </StackPanel>
+                                </Expander>
 
                                 <Expander Header="Paired devices" Foreground="#9AA0A6" FontSize="11" Margin="0,10,0,0">
                                     <StackPanel Margin="0,6,0,0">

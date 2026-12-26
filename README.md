@@ -58,7 +58,8 @@ The tray icon opens a panel in the corner with four tabs.
   a message.
 - **iPhone** — Scan, then choose what to import. Split into photos and videos, newest first.
 - **Scripts** — everything in `Scripts/`, each with a parameter box, Run, Edit and a
-  per-script Remote toggle.
+  per-script Remote toggle. **Last runs** shows how each run ended and what it printed, and
+  stops one that is still going.
 
 📌 pins the panel open when it loses focus. Turn it on before dragging files in — otherwise
 the drag steals focus and the panel hides mid-drag.
@@ -111,6 +112,13 @@ stored in `settings.json`:
 DropZone appends the quoted script path and any parameter, so `.py` runs
 `py -3 "C:\...\Timer.py" 5`. Change `py -3` to `python3`, or point `.ps1` at `pwsh`, if you
 prefer — the Scripts tab shows the resolved command line under **Runs**.
+
+### Runs
+
+DropZone keeps the last 20 runs until it is closed: running, finished, stopped or failed with
+its exit code, and the last 64 KB each one wrote. **Stop** ends the script and the processes it
+started; a program whose own parent has already gone is not found that way. Scripts run without
+a window and without keyboard input, so a prompt gets an empty answer instead of waiting.
 
 ## Driving it from Claude
 

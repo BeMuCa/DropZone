@@ -26,7 +26,9 @@ public partial class PopupWindow : Window
     readonly ObservableCollection<MediaRow> _photos = [];
     readonly ObservableCollection<MediaRow> _videos = [];
     readonly ObservableCollection<ScriptRow> _scripts = [];
+    readonly ObservableCollection<RunRow> _runs = [];
     readonly ObservableCollection<InterpreterRow> _interpreters = [];
+    readonly DispatcherTimer _runTimer = new() { Interval = TimeSpan.FromSeconds(1) };
 
     readonly System.Collections.Concurrent.ConcurrentQueue<MtpItem> _incoming = new();
     CancellationTokenSource? _phoneCts;
@@ -46,8 +48,11 @@ public partial class PopupWindow : Window
         PhotoList.ItemsSource = _photos;
         VideoList.ItemsSource = _videos;
         ScriptList.ItemsSource = _scripts;
+        RunList.ItemsSource = _runs;
         InterpreterList.ItemsSource = _interpreters;
 
+        _runTimer.Tick += (_, _) => RefreshRuns();
+        _service.Scripts.RunsChanged += () => Dispatcher.BeginInvoke(RefreshRuns);
         _service.PeersChanged += () => Dispatcher.Invoke(RefreshPeers);
         _service.HistoryChanged += () => Dispatcher.Invoke(RefreshHistory);
         _service.ScriptInvoked += i => Dispatcher.Invoke(() =>
@@ -84,6 +89,7 @@ public partial class PopupWindow : Window
         RefreshPeers();
         RefreshHistory();
         RefreshScripts();
+        RefreshRuns();
         RefreshPhoneStatus();
         StatusLine.Text = (Application.Current as App)?.StartupMessage
                           ?? DescribeNetwork();
@@ -607,6 +613,30 @@ public partial class PopupWindow : Window
             foreach (var (extension, command) in _service.Settings.Interpreters.OrderBy(p => p.Key))
                 _interpreters.Add(new InterpreterRow(extension, command, OnInterpreterChanged));
         }
+    }
+
+    /// <summary>Rows are kept rather than rebuilt, so an opened output stays open while it grows.</summary>
+    internal void RefreshRuns()
+    {
+        var runs = _service.Scripts.RecentRuns;
+
+        foreach (var gone in _runs.Where(row => !runs.Contains(row.Run)).ToList()) _runs.Remove(gone);
+        for (var i = 0; i < runs.Count; i++)
+            if (i >= _runs.Count || _runs[i].Run != runs[i]) _runs.Insert(i, new RunRow(runs[i]));
+
+        foreach (var row in _runs.Where(row => row.ShownRunning)) row.Refresh();
+
+        NoRunsText.Visibility = _runs.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        _runTimer.IsEnabled = IsVisible && _runs.Any(row => row.IsRunning);
+    }
+
+    async void StopRun_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not RunRow row) return;
+
+        // Ending a whole process tree takes long enough to be felt.
+        await Task.Run(row.Run.Stop);
+        StatusLine.Text = $"Stopped {row.Title}";
     }
 
     void Unpair_Click(object sender, RoutedEventArgs e)
