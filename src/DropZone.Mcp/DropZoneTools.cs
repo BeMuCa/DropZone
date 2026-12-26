@@ -366,8 +366,7 @@ public static class DropZoneTools
     static async Task<(Peer? Peer, string? Problem)> ResolveStandaloneAsync(
         string key, CancellationToken cancellationToken)
     {
-        var (found, bindFailure) = await FindPeersAsync(3, cancellationToken);
-        var peers = found.UnionBy(AddedByAddress.Values, peer => peer.Fingerprint).ToList();
+        var (peers, bindFailure) = await FindPeersAsync(3, cancellationToken);
 
         var match = peers.FirstOrDefault(candidate =>
             candidate.Alias.Equals(key, StringComparison.OrdinalIgnoreCase) ||
@@ -389,7 +388,7 @@ public static class DropZoneTools
         await discovery.AnnounceAsync();
         await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(seconds, 1, 30)), cancellationToken);
 
-        return (discovery.Peers.ToList(), discovery.BindFailure);
+        return (discovery.Peers.UnionBy(AddedByAddress.Values, peer => peer.Fingerprint).ToList(), discovery.BindFailure);
     }
 
     static string Describe(IReadOnlyList<Peer> peers) =>
