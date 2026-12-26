@@ -92,6 +92,54 @@ public class DeviceInfoJsonTests
 
 public class SessionStoreTests
 {
+    sealed class ManualTime : TimeProvider
+    {
+        long _now;
+        public override long GetTimestamp() => _now;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public void Advance(TimeSpan by) => _now += by.Ticks;
+    }
+
+    static readonly Dictionary<string, FileDto> OneFile = new() { ["0"] = new() { Id = "0" } };
+
+    [Fact]
+    public void A_sender_that_vanished_stops_blocking_after_the_idle_limit()
+    {
+        var time = new ManualTime();
+        var store = new SessionStore(time);
+        store.Create(OneFile, "a");
+
+        time.Advance(SessionStore.IdleLimit - TimeSpan.FromSeconds(1));
+        Assert.Throws<SessionBusyException>(() => store.Create(OneFile, "b"));
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal("b", store.Create(OneFile, "b").RemoteAddress);
+    }
+
+    [Fact]
+    public void A_long_upload_is_never_taken_for_an_abandoned_session()
+    {
+        var time = new ManualTime();
+        var store = new SessionStore(time);
+        var session = store.Create(OneFile, "a");
+        store.UploadStarted(session.SessionId);
+
+        time.Advance(TimeSpan.FromHours(1));
+
+        Assert.Throws<SessionBusyException>(() => store.Create(OneFile, "b"));
+    }
+
+    [Fact]
+    public void A_broken_upload_frees_the_slot_at_once()
+    {
+        var store = new SessionStore(new ManualTime());
+        var session = store.Create(OneFile, "a");
+        store.UploadStarted(session.SessionId);
+        store.UploadEnded(session.SessionId, succeeded: false);
+
+        Assert.Equal("b", store.Create(OneFile, "b").RemoteAddress);
+    }
+
     static Dictionary<string, FileDto> TwoFiles() => new()
     {
         ["a"] = new FileDto { Id = "a", FileName = "a.jpg", Size = 10, FileType = "image/jpeg" },
@@ -214,5 +262,46 @@ public class SafeFileNameTests
 
         foreach (var c in Path.GetInvalidFileNameChars())
             Assert.DoesNotContain(c, result);
+    }
+}
+
+public class IdentityAndProbeTests
+{
+    [Fact]
+    public void The_certificate_survives_a_restart()
+    {
+        var path = Path.Combine(Directory.CreateTempSubdirectory("dropzone-id-").FullName, "identity.pfx");
+
+        var first = SelfSignedCertificate.FingerprintOf(SelfSignedCertificate.LoadOrCreate(path));
+        var second = SelfSignedCertificate.FingerprintOf(SelfSignedCertificate.LoadOrCreate(path));
+
+        Assert.Equal(first, second);
+    }
+
+    [Fact]
+    public void A_damaged_certificate_is_replaced()
+    {
+        var path = Path.Combine(Directory.CreateTempSubdirectory("dropzone-id-").FullName, "identity.pfx");
+        File.WriteAllText(path, "garbage");
+
+        Assert.True(SelfSignedCertificate.LoadOrCreate(path).HasPrivateKey);
+    }
+
+    [Theory]
+    [InlineData("Album/2025/a.jpg", @"Album\2025\a.jpg")]
+    [InlineData("../../evil/a.jpg", @"evil\a.jpg")]
+    [InlineData(@"C:\Windows\a.jpg", @"C\Windows\a.jpg")]
+    [InlineData("..", SafeFileName.Fallback)]
+    public void Folders_in_names_only_ever_point_downwards(string name, string expected) =>
+        Assert.Equal(expected, SafeFileName.RelativePath(name));
+
+    [Fact]
+    public void Subnet_scan_covers_each_network_once_and_leaves_us_out()
+    {
+        var hosts = PeerProbe.HostsAround(
+            [System.Net.IPAddress.Parse("192.168.1.5"), System.Net.IPAddress.Parse("192.168.1.6")]);
+
+        Assert.Equal(252, hosts.Count);
+        Assert.DoesNotContain(System.Net.IPAddress.Parse("192.168.1.5"), hosts);
     }
 }

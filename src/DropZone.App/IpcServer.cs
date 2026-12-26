@@ -106,7 +106,7 @@ public sealed class IpcServer(TransferService service) : IDisposable
 
             case "peers":
             {
-                await service.ScanAsync();
+                await service.ScanAsync(thorough: true, token);
 
                 // Announcements come back asynchronously; answering instantly would report an
                 // emptier network than the UI shows.
@@ -132,7 +132,7 @@ public sealed class IpcServer(TransferService service) : IDisposable
 
                 if (paths.Length == 0) return new IpcResponse(false, "No files given.");
 
-                var missing = paths.Where(p => !File.Exists(p)).ToList();
+                var missing = paths.Where(p => !Path.Exists(p)).ToList();
                 if (missing.Count > 0) return new IpcResponse(false, $"Not found: {string.Join(", ", missing)}");
 
                 await service.SendAsync(peer, paths, null);

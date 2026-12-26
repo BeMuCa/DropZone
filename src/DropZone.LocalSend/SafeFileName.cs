@@ -26,11 +26,26 @@ public static class SafeFileName
         return cleaned;
     }
 
+    /// <summary>
+    /// A folder transfer names its files "Album/2025/a.jpg". The folders are kept, but every segment
+    /// is cleaned on its own and "." and ".." are dropped, so the result can only point downwards.
+    /// </summary>
+    public static string RelativePath(string? fileName)
+    {
+        var segments = (fileName ?? "")
+            .Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)
+            .Where(s => s.Trim().Any(c => c != '.'))
+            .Select(Of)
+            .ToArray();
+
+        return segments.Length == 0 ? Fallback : Path.Combine(segments);
+    }
+
     /// <summary>Resolves a remote filename to an absolute path that is guaranteed to stay inside <paramref name="folder"/>.</summary>
     public static string ResolveInside(string folder, string? fileName)
     {
-        var full = Path.GetFullPath(Path.Combine(folder, Of(fileName)));
-        var root = Path.GetFullPath(folder);
+        var full = Path.GetFullPath(Path.Combine(folder, RelativePath(fileName)));
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) + Path.DirectorySeparatorChar;
 
         if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException($"Refusing to write outside '{root}'.");

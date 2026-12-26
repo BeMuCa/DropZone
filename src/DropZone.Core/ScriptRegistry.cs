@@ -38,6 +38,9 @@ public sealed class ScriptRegistry(
     string configPath,
     IReadOnlyDictionary<string, string>? interpreters = null)
 {
+    /// <summary>cmd interprets these inside arguments too: "Timer 5 &amp; calc" would start calc.</summary>
+    static readonly char[] CmdOperators = ['&', '|', '<', '>', '^', '%', '\r', '\n'];
+
     readonly IReadOnlyDictionary<string, string> _interpreters = interpreters ?? DefaultInterpreters.Create();
 
     Dictionary<string, bool> _remoteEnabled = Read(configPath);
@@ -152,6 +155,10 @@ public sealed class ScriptRegistry(
         var executable = parts[0];
         var leadingArgs = parts.Length > 1 ? parts[1] + " " : "";
         var tail = string.IsNullOrWhiteSpace(arguments) ? "" : " " + arguments.Trim();
+
+        if (Path.GetFileNameWithoutExtension(executable).Equals("cmd", StringComparison.OrdinalIgnoreCase) &&
+            tail.IndexOfAny(CmdOperators) >= 0)
+            throw new ArgumentException($"Batch scripts do not take arguments containing {string.Join(' ', "&|<>^%")}");
 
         var info = new ProcessStartInfo(executable, $"{leadingArgs}\"{script.Path}\"{tail}")
         {

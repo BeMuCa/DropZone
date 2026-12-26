@@ -102,6 +102,8 @@ public partial class PopupWindow : Window
         _suppressToggleEvents = true;
         ReceiveSwitch.IsChecked = _service.IsReceiving;
         RemoteScriptsSwitch.IsChecked = _service.Settings.AllowRemoteScripts;
+        AutoAcceptSwitch.IsChecked = _service.Settings.AutoAccept;
+        PinBox.Text = _service.Settings.Pin;
         _suppressToggleEvents = false;
 
         ReceivingHint.Text = _service.IsReceiving
@@ -121,10 +123,38 @@ public partial class PopupWindow : Window
         RecipientBox.SelectedItem = _peers.FirstOrDefault(r => r.Peer.Fingerprint == selected) ?? _peers.FirstOrDefault();
     }
 
-    void Scan_Click(object sender, RoutedEventArgs e)
+    async void Scan_Click(object sender, RoutedEventArgs e)
     {
+        ScanButton.IsEnabled = false;
         StatusLine.Text = "Scanning the network…";
-        _ = _service.ScanAsync();
+        try
+        {
+            await _service.ScanAsync(thorough: true);
+            StatusLine.Text = $"{_service.Peers.Count} device(s) found";
+        }
+        catch (Exception ex)
+        {
+            StatusLine.Text = ex.Message;
+        }
+        finally
+        {
+            ScanButton.IsEnabled = true;
+        }
+    }
+
+    async void AddPeer_Click(object sender, RoutedEventArgs e)
+    {
+        var text = await AskWindow.ShowAsync("IP address of the device:", "Add", withInput: true);
+        if (string.IsNullOrWhiteSpace(text)) return;
+
+        if (!System.Net.IPAddress.TryParse(text.Trim(), out var address))
+        {
+            StatusLine.Text = $"\"{text}\" is not an IP address";
+            return;
+        }
+
+        var peer = await _service.AddPeerAsync(address);
+        StatusLine.Text = peer is null ? $"No LocalSend device answers at {address}" : $"Added {peer.Alias}";
     }
 
     // ---------- history ----------
@@ -146,6 +176,14 @@ public partial class PopupWindow : Window
         if ((sender as FrameworkElement)?.Tag is not HistoryRow row) return;
 
         var entry = row.Entry;
+
+        if (entry.Text is { } text)
+        {
+            Clipboard.SetDataObject(text);
+            StatusLine.Text = "Message copied";
+            return;
+        }
+
         var target = entry.Folder is not null && Directory.Exists(entry.Folder)
             ? entry.Folder
             : entry.Files.Select(f => f.Path).FirstOrDefault(File.Exists);
@@ -175,18 +213,28 @@ public partial class PopupWindow : Window
         AddOutgoing(dialog.FileNames);
     }
 
+    void AddFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFolderDialog { Multiselect = true, Title = "Choose folders to send" };
+        if (dialog.ShowDialog(this) != true) return;
+
+        AddOutgoing(dialog.FolderNames);
+    }
+
     void AddOutgoing(IEnumerable<string> paths)
     {
-        foreach (var path in paths.Where(File.Exists))
+        foreach (var path in paths.Where(Path.Exists))
         {
             if (_outgoingPaths.Contains(path, StringComparer.OrdinalIgnoreCase)) continue;
             _outgoingPaths.Add(path);
-            _outgoing.Add(Path.GetFileName(path));
+            _outgoing.Add(Directory.Exists(path)
+                ? $"📁 {Path.GetFileName(Path.TrimEndingDirectorySeparator(path))}"
+                : Path.GetFileName(path));
         }
 
         DropText.Text = _outgoingPaths.Count == 0
             ? "Drop files here, or use Add files"
-            : $"{_outgoingPaths.Count} file(s) ready";
+            : $"{_outgoingPaths.Count} item(s) ready";
     }
 
     void ClearFiles_Click(object sender, RoutedEventArgs e)
@@ -217,14 +265,37 @@ public partial class PopupWindow : Window
 
         Tabs.SelectedIndex = 0;
         AddOutgoing(paths);
+    }
 
-        var folders = paths.Where(Directory.Exists).ToList();
-        if (folders.Count > 0)
-            StatusLine.Text = $"Skipped {folders.Count} folder(s) — only files can be sent";
+    CancellationTokenSource? _sendCts;
+
+    /// <summary>Runs a send, asking for the PIN when the other device wants one.</summary>
+    static async Task WithPinAsync(Func<string?, Task> send)
+    {
+        string? pin = null;
+        while (true)
+        {
+            try
+            {
+                await send(pin);
+                return;
+            }
+            catch (PinRequiredException ex)
+            {
+                pin = await AskWindow.ShowAsync($"{ex.Message}\n\nPIN shown on the other device:", "Send", withInput: true);
+                if (string.IsNullOrEmpty(pin)) throw;
+            }
+        }
     }
 
     async void Send_Click(object sender, RoutedEventArgs e)
     {
+        if (_sendCts is not null)
+        {
+            _sendCts.Cancel();
+            return;
+        }
+
         if (RecipientBox.SelectedItem is not PeerRow target)
         {
             StatusLine.Text = "Pick a device first — press Scan if the list is empty";
@@ -237,15 +308,30 @@ public partial class PopupWindow : Window
             return;
         }
 
-        SendButton.IsEnabled = false;
+        using var cts = _sendCts = new CancellationTokenSource();
+        SendButton.Content = "Cancel";
+        SendProgressBar.Value = 0;
+        SendProgressBar.Visibility = Visibility.Visible;
         try
         {
-            var files = _outgoingPaths.ToList();
-            await _service.SendAsync(target.Peer, files,
-                new Progress<SendProgress>(p => StatusLine.Text = $"Sending {p.FileName} ({p.FileIndex}/{p.FileCount})"));
+            var paths = _outgoingPaths.ToList();
+            var progress = new Progress<SendProgress>(p =>
+            {
+                if (_sendCts != cts) return; // a late report must not overwrite the result
+                SendProgressBar.Value = p.Fraction * 100;
+                StatusLine.Text = $"Sending {p.FileName} ({p.FileIndex}/{p.FileCount}) — " +
+                                  $"{Human.Bytes(p.BytesSent)} of {Human.Bytes(p.BytesTotal)}";
+            });
 
-            StatusLine.Text = $"Sent {files.Count} file(s) to {target.Peer.Alias}";
+            await WithPinAsync(pin => _service.SendAsync(target.Peer, paths, progress, cts.Token, pin));
+
+            _sendCts = null;
+            StatusLine.Text = $"Sent {paths.Count} item(s) to {target.Peer.Alias}";
             ClearFiles_Click(sender, e);
+        }
+        catch (OperationCanceledException)
+        {
+            StatusLine.Text = "Sending cancelled";
         }
         catch (Exception ex)
         {
@@ -253,7 +339,9 @@ public partial class PopupWindow : Window
         }
         finally
         {
-            SendButton.IsEnabled = true;
+            _sendCts = null;
+            SendButton.Content = "Send";
+            SendProgressBar.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -271,7 +359,7 @@ public partial class PopupWindow : Window
         SendTextButton.IsEnabled = false;
         try
         {
-            await _service.SendTextAsync(target.Peer, text);
+            await WithPinAsync(pin => _service.SendTextAsync(target.Peer, text, pin: pin));
             StatusLine.Text = $"Message sent to {target.Peer.Alias}";
             MessageBox.Clear();
         }
@@ -290,6 +378,20 @@ public partial class PopupWindow : Window
     // ---------- receiving ----------
 
     void ReceiveSwitch_Changed(object sender, RoutedEventArgs e) => ApplyReceiveToggle(ReceiveSwitch.IsChecked == true);
+
+    void AutoAccept_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressToggleEvents) return;
+
+        _service.Settings.AutoAccept = AutoAcceptSwitch.IsChecked == true;
+        _service.Settings.Save();
+    }
+
+    void Pin_Changed(object sender, RoutedEventArgs e)
+    {
+        _service.Settings.Pin = PinBox.Text.Trim();
+        _service.Settings.Save();
+    }
 
     async void ApplyReceiveToggle(bool wanted)
     {
@@ -498,11 +600,22 @@ public partial class PopupWindow : Window
         foreach (var s in _service.Scripts.All()) _scripts.Add(new ScriptRow(s, _service.Scripts));
         NoScriptsText.Visibility = _scripts.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
+        PairedList.ItemsSource = _service.Settings.PairedDevices.ToList();
+
         if (_interpreters.Count == 0)
         {
             foreach (var (extension, command) in _service.Settings.Interpreters.OrderBy(p => p.Key))
                 _interpreters.Add(new InterpreterRow(extension, command, OnInterpreterChanged));
         }
+    }
+
+    void Unpair_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not PairedDevice device) return;
+
+        _service.Settings.PairedDevices.Remove(device);
+        _service.Settings.Save();
+        RefreshScripts();
     }
 
     void OnInterpreterChanged(string extension, string command)

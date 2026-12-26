@@ -33,7 +33,12 @@ public partial class App : Application
         };
 
         var settings = Settings.Load();
-        _service = new TransferService(settings);
+        _service = new TransferService(settings)
+        {
+            AskPerson = (question, token) => Dispatcher.InvokeAsync(
+                async () => await AskWindow.ShowAsync(question, "Allow", cancellationToken: token) is not null)
+                .Task.Unwrap()
+        };
 
         _tray = new TaskbarIcon
         {

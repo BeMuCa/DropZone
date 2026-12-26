@@ -1,7 +1,12 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -14,37 +19,50 @@ public sealed record CompletedTransfer(
     string SessionId, DeviceInfo Sender, IReadOnlyList<ReceivedFile> Files, string Folder);
 
 /// <summary>
-/// A text message sent from a peer — LocalSend delivers these as small text/plain files.
+/// A text message sent from a peer. LocalSend carries it in the preview of a single text file.
 /// The address is carried so a reply can be sent without depending on discovery having
-/// already seen that device.
+/// already seen that device. <paramref name="SenderVerified"/> means the sender's fingerprint was
+/// proven by its certificate rather than merely claimed.
 /// </summary>
-public sealed record ReceivedText(string Text, DeviceInfo Sender, string RemoteAddress);
+public sealed record ReceivedText(string Text, DeviceInfo Sender, string RemoteAddress, bool SenderVerified);
 
 /// <summary>
 /// The receiving half of the protocol: a Kestrel host exposing the four v2 endpoints.
 /// </summary>
 public sealed class LocalSendReceiver : IAsyncDisposable
 {
-    const long MaxTextMessageBytes = 8 * 1024;
+    const int MaxPinAttempts = 3;
 
     readonly DeviceInfo _self;
     readonly X509Certificate2 _certificate;
     readonly SessionStore _sessions = new();
     readonly Lock _bufferGate = new();
     readonly Dictionary<string, List<ReceivedFile>> _bySession = [];
+    readonly ConcurrentDictionary<string, int> _wrongPins = new();
+    int _deciding;
     WebApplication? _app;
 
     /// <summary>Root for incoming files. Each transfer lands in its own dated subfolder.</summary>
     public Func<string> DownloadFolder { get; set; } = () =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
 
-    /// <summary>Return false to reject an incoming transfer (403). Defaults to accepting.</summary>
-    public Func<PrepareUploadRequest, bool> ApproveTransfer { get; set; } = _ => true;
+    /// <summary>
+    /// Return false to reject an incoming transfer (403). Defaults to accepting. The token fires when
+    /// the sender gives up waiting for the answer.
+    /// </summary>
+    public Func<PrepareUploadRequest, CancellationToken, Task<bool>> ApproveTransfer { get; set; } =
+        (_, _) => Task.FromResult(true);
+
+    /// <summary>The PIN a sender has to supply. Null or empty asks for none.</summary>
+    public Func<string?> Pin { get; set; } = () => null;
 
     public event Action<ReceivedFile>? FileReceived;
     public event Action<CompletedTransfer>? TransferCompleted;
     public event Action<ReceivedText>? TextReceived;
     public event Action<PrepareUploadRequest>? TransferRequested;
+
+    /// <summary>A device introduced itself, which is how LocalSend answers our announcement.</summary>
+    public event Action<Peer>? PeerRegistered;
 
     public LocalSendReceiver(DeviceInfo self, X509Certificate2 certificate)
     {
@@ -65,37 +83,76 @@ public sealed class LocalSendReceiver : IAsyncDisposable
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k =>
         {
-            k.ListenAnyIP(port, o => o.UseHttps(_certificate));
+            k.ListenAnyIP(port, o => o.UseHttps(https =>
+            {
+                https.ServerCertificate = _certificate;
+
+                // Optional, because older apps send none. When there is one it proves the fingerprint.
+                https.ClientCertificateMode = ClientCertificateMode.AllowCertificate;
+                https.AllowAnyClientCertificate();
+            }));
             k.Limits.MaxRequestBodySize = null; // videos are large
         });
 
         var app = builder.Build();
 
-        app.MapPost(LocalSendProtocol.RegisterPath, () => Results.Json(Response(), LocalSendJson.Options));
+        app.MapPost(LocalSendProtocol.RegisterPath, async (HttpContext ctx) =>
+        {
+            if (await ReadAsync<DeviceInfo>(ctx) is { } info && !IsImpersonating(ctx, info) &&
+                ctx.Connection.RemoteIpAddress is { } address)
+            {
+                PeerRegistered?.Invoke(new Peer(
+                    info.Alias, info.Fingerprint, address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address,
+                    info.Port ?? LocalSendProtocol.DefaultPort, info.Protocol ?? "https"));
+            }
+
+            return Results.Json(Response(), LocalSendJson.Options);
+        });
 
         app.MapPost(LocalSendProtocol.PrepareUploadPath, async (HttpContext ctx) =>
         {
-            PrepareUploadRequest? request;
-            try
-            {
-                request = await ctx.Request.ReadFromJsonAsync<PrepareUploadRequest>(LocalSendJson.Options);
-            }
-            catch (Exception)
-            {
-                return Results.BadRequest();
-            }
+            if (CheckPin(ctx) is { } refused) return refused;
+
+            var request = await ReadAsync<PrepareUploadRequest>(ctx);
 
             if (request is null || request.Files.Count == 0)
                 return Results.BadRequest();
 
+            if (IsImpersonating(ctx, request.Info))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+
+            var verified = ctx.Connection.ClientCertificate is not null;
+
+            if (MessageIn(request) is { } text)
+            {
+                TextReceived?.Invoke(new ReceivedText(text.Trim(), request.Info, RemoteAddress(ctx), verified));
+                return Results.NoContent();
+            }
+
             TransferRequested?.Invoke(request);
 
-            if (!ApproveTransfer(request))
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            // Someone is already being asked about another transfer.
+            if (Interlocked.Exchange(ref _deciding, 1) == 1)
+                return Results.StatusCode(StatusCodes.Status409Conflict);
 
             try
             {
-                var session = _sessions.Create(request.Files, RemoteAddress(ctx), request.Info);
+                if (!await ApproveTransfer(request, ctx.RequestAborted))
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+            catch (OperationCanceledException)
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _deciding, 0);
+            }
+
+            try
+            {
+                var session = _sessions.Create(request.Files, RemoteAddress(ctx), request.Info, verified);
+                FinishInterrupted();
                 lock (_bufferGate) _bySession[session.SessionId] = [];
 
                 return Results.Json(
@@ -126,18 +183,26 @@ public sealed class LocalSendReceiver : IAsyncDisposable
 
             var sender = _sessions.Active?.Sender ?? new DeviceInfo { Alias = "Unknown" };
             var folder = FolderForSession(sessionId, sender);
-            Directory.CreateDirectory(folder);
 
             var target = SafeFileName.Deduplicate(SafeFileName.ResolveInside(folder, file!.FileName));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
 
-            await using (var output = File.Create(target))
-                await ctx.Request.Body.CopyToAsync(output);
+            var succeeded = false;
+            _sessions.UploadStarted(sessionId);
+            try
+            {
+                await using (var output = File.Create(target))
+                    await ctx.Request.Body.CopyToAsync(output, ctx.RequestAborted);
+                succeeded = true;
+            }
+            finally
+            {
+                if (!succeeded) File.Delete(target);
+                _sessions.UploadEnded(sessionId, succeeded);
+            }
 
             var received = new ReceivedFile(file, target, sessionId, sender);
             FileReceived?.Invoke(received);
-
-            if (LooksLikeText(file))
-                RaiseTextReceived(target, sender, RemoteAddress(ctx));
 
             lock (_bufferGate)
             {
@@ -163,7 +228,7 @@ public sealed class LocalSendReceiver : IAsyncDisposable
         {
             var id = ctx.Request.Query["sessionId"].ToString();
             _sessions.Cancel(id);
-            lock (_bufferGate) _bySession.Remove(id);
+            FinishInterrupted(id);
             return Results.Ok();
         });
 
@@ -187,21 +252,78 @@ public sealed class LocalSendReceiver : IAsyncDisposable
         }
     }
 
-    static bool LooksLikeText(FileDto file) =>
-        file.Size <= MaxTextMessageBytes &&
-        ((file.FileType?.StartsWith("text/", StringComparison.OrdinalIgnoreCase) ?? false) ||
-         Path.GetExtension(file.FileName).Equals(".txt", StringComparison.OrdinalIgnoreCase));
+    /// <summary>
+    /// Files that arrived before a transfer broke off are on disk, so they still belong in the
+    /// history. Without an id, every session still open is finished: a new one just replaced it.
+    /// </summary>
+    void FinishInterrupted(string? sessionId = null)
+    {
+        List<List<ReceivedFile>> interrupted;
+        lock (_bufferGate)
+        {
+            var ids = _bySession.Keys.Where(id => sessionId is null || id == sessionId).ToList();
+            interrupted = ids.Select(id => _bySession[id]).Where(files => files.Count > 0).ToList();
+            foreach (var id in ids) _bySession.Remove(id);
+        }
 
-    void RaiseTextReceived(string path, DeviceInfo sender, string remoteAddress)
+        foreach (var files in interrupted)
+            TransferCompleted?.Invoke(new CompletedTransfer(
+                files[0].SessionId, files[0].Sender, files, FolderForSession(files[0].SessionId, files[0].Sender)));
+    }
+
+    static async Task<T?> ReadAsync<T>(HttpContext ctx) where T : class
     {
         try
         {
-            TextReceived?.Invoke(new ReceivedText(File.ReadAllText(path).Trim(), sender, remoteAddress));
+            return await ctx.Request.ReadFromJsonAsync<T>(LocalSendJson.Options);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or IOException)
         {
-            // Unreadable text is simply not a command.
+            return null;
         }
+    }
+
+    /// <summary>A single small text file that brings its content along as preview is a message.</summary>
+    static string? MessageIn(PrepareUploadRequest request)
+    {
+        if (request.Files.Count != 1) return null;
+
+        var file = request.Files.Values.First();
+        var isText = file.FileType?.StartsWith("text", StringComparison.OrdinalIgnoreCase) ?? false;
+
+        return isText && file.Preview is { } preview &&
+               file.Size <= LocalSendProtocol.MaxMessageBytes &&
+               Encoding.UTF8.GetByteCount(preview) <= LocalSendProtocol.MaxMessageBytes
+            ? preview
+            : null;
+    }
+
+    /// <summary>True when the sender's certificate contradicts the fingerprint it claims.</summary>
+    static bool IsImpersonating(HttpContext ctx, DeviceInfo claimed) =>
+        ctx.Connection.ClientCertificate is { } certificate &&
+        !SelfSignedCertificate.FingerprintOf(certificate)
+            .Equals(claimed.Fingerprint, StringComparison.OrdinalIgnoreCase);
+
+    IResult? CheckPin(HttpContext ctx)
+    {
+        var expected = Pin();
+        if (string.IsNullOrEmpty(expected)) return null;
+
+        var address = RemoteAddress(ctx);
+        if (_wrongPins.GetValueOrDefault(address) >= MaxPinAttempts)
+            return Results.StatusCode(StatusCodes.Status429TooManyRequests);
+
+        var given = ctx.Request.Query["pin"].ToString();
+        if (CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(expected), Encoding.UTF8.GetBytes(given)))
+        {
+            _wrongPins.TryRemove(address, out _);
+            return null;
+        }
+
+        // Asking without a PIN is how a sender finds out that one is needed.
+        if (given.Length > 0) _wrongPins.AddOrUpdate(address, 1, (_, count) => count + 1);
+
+        return Results.StatusCode(StatusCodes.Status401Unauthorized);
     }
 
     DeviceInfo Response() => new()

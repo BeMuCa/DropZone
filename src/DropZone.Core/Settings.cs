@@ -3,6 +3,8 @@ using System.Text.Json;
 
 namespace DropZone.Core;
 
+public sealed record PairedDevice(string Fingerprint, string Alias);
+
 public sealed class Settings
 {
     /// <summary>Everything the tool produces lives under this one folder.</summary>
@@ -12,6 +14,18 @@ public sealed class Settings
     public string Alias { get; set; } = Environment.MachineName;
 
     public bool ReceiveOnStart { get; set; } = true;
+
+    /// <summary>Take incoming files without asking. Off means every transfer waits for a click.</summary>
+    public bool AutoAccept { get; set; } = true;
+
+    /// <summary>PIN a sender has to supply. Empty asks for none.</summary>
+    public string Pin { get; set; } = "";
+
+    /// <summary>Devices allowed to start scripts here, recognised by certificate fingerprint.</summary>
+    public List<PairedDevice> PairedDevices { get; set; } = [];
+
+    public bool IsPaired(string fingerprint) =>
+        PairedDevices.Any(d => d.Fingerprint.Equals(fingerprint, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Master switch for running scripts asked for by another device.</summary>
     public bool AllowRemoteScripts { get; set; }
@@ -47,6 +61,9 @@ public sealed class Settings
     static string ConfigDirectory =>
         ConfigDirectoryOverride ??
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DropZone");
+
+    /// <summary>This PC's certificate. The app and the MCP server share it, so peers see one device.</summary>
+    public static string IdentityPath => Path.Combine(ConfigDirectory, "identity.pfx");
 
     static string ConfigPath => Path.Combine(ConfigDirectory, "settings.json");
 

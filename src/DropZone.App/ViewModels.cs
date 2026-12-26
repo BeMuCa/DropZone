@@ -56,8 +56,21 @@ public sealed class HistoryRow(TransferEntry entry)
     public TransferEntry Entry { get; } = entry;
     public string Glyph => PeerKindMapper.Glyph(Entry.PeerKind);
     public string Summary => Entry.Summary;
-    public string Detail => $"{Entry.PeerAlias} · {Human.When(Entry.When)}";
-    public string SizeText => Human.Bytes(Entry.TotalBytes);
+    public string Detail => $"{Entry.PeerAlias} · {Entry.When:d MMM yyyy, HH:mm}";
+    public string SizeText => IsText ? "" : Human.Bytes(Entry.TotalBytes);
+    public bool IsText => Entry.Text is not null;
+
+    /// <summary>What is behind "12 files": the first few names. Blank when the summary says it all.</summary>
+    public string Contents => Entry.Files.Count < 2
+        ? ""
+        : string.Join(", ", Entry.Files.Take(3).Select(f => f.FileName)) +
+          (Entry.Files.Count > 3 ? $" +{Entry.Files.Count - 3} more" : "");
+
+    /// <summary>Every file with its size, for the tooltip.</summary>
+    public string FullList => IsText
+        ? Entry.Text!
+        : string.Join("\n", Entry.Files.Take(40).Select(f => $"{f.FileName}  ({Human.Bytes(f.Size)})")) +
+          (Entry.Files.Count > 40 ? $"\n+{Entry.Files.Count - 40} more" : "");
 }
 
 public sealed class MediaRow(MtpItem item) : Notifier

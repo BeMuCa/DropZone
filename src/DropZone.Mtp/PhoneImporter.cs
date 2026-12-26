@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+
 namespace DropZone.Mtp;
 
 public sealed record ImportProgress(string Stage, int Done, int Total, long BytesDone, long BytesTotal)
@@ -45,37 +47,88 @@ public sealed class PhoneImporter(IPhoneSource source, IImportLedger ledger)
             long bytes = 0;
             var errors = new List<string>();
 
-            foreach (var entry in plan.ToCopy)
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                var target = Path.Combine(entry.DestinationFolder, entry.Item.Name);
-                try
+                foreach (var entry in plan.ToCopy)
                 {
-                    if (!File.Exists(target))
-                        source.CopyTo(entry.Item, target, cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
 
-                    ledger.MarkImported(entry.Item.Path);
-                    copied++;
+                    try
+                    {
+                        var target = CopyWithoutLosing(entry, cancellationToken);
 
-                    // Sizes are unknown before the copy — asking the phone costs a round-trip
-                    // each — so measure what actually landed on disk.
-                    bytes += new FileInfo(target).Length;
+                        ledger.MarkImported(entry.Item.Path);
+                        copied++;
+
+                        // Sizes are unknown before the copy — asking the phone costs a round-trip
+                        // each — so measure what actually landed on disk.
+                        bytes += new FileInfo(target).Length;
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        failed++;
+                        errors.Add($"{entry.Item.Name}: {ex.Message}");
+                    }
+
+                    progress?.Report(new ImportProgress(
+                        $"Copying {entry.Item.Name}", copied + failed, plan.ToCopy.Count, bytes, plan.TotalBytes));
                 }
-                catch (OperationCanceledException) { throw; }
-                catch (Exception ex)
-                {
-                    failed++;
-                    errors.Add($"{entry.Item.Name}: {ex.Message}");
-                }
-
-                progress?.Report(new ImportProgress(
-                    $"Copying {entry.Item.Name}", copied + failed, plan.ToCopy.Count, bytes, plan.TotalBytes));
+            }
+            finally
+            {
+                // A cancelled import keeps what it already took.
+                ledger.Save();
             }
 
-            ledger.Save();
             return new ImportResult(copied, plan.Skipped.Count, failed, bytes, errors);
         }, cancellationToken);
+    }
+
+    /// <summary>
+    /// iOS spreads one month over several folders ("202508_a", "202508_b") that all land in the same
+    /// place, so a name that is taken may belong to a different photo. The file is only treated as
+    /// already there when its content matches; otherwise it gets a name of its own.
+    /// </summary>
+    string CopyWithoutLosing(PlannedCopy entry, CancellationToken cancellationToken)
+    {
+        var target = Path.Combine(entry.DestinationFolder, entry.Item.Name);
+        if (!File.Exists(target))
+        {
+            source.CopyTo(entry.Item, target, cancellationToken);
+            return target;
+        }
+
+        var incoming = target + ".incoming";
+        try
+        {
+            source.CopyTo(entry.Item, incoming, cancellationToken);
+
+            var stem = Path.GetFileNameWithoutExtension(target);
+            var extension = Path.GetExtension(target);
+
+            for (var i = 2; File.Exists(target); i++)
+            {
+                if (SameContent(incoming, target)) return target;
+                target = Path.Combine(entry.DestinationFolder, $"{stem} ({i}){extension}");
+            }
+
+            File.Move(incoming, target);
+            return target;
+        }
+        finally
+        {
+            File.Delete(incoming);
+        }
+    }
+
+    static bool SameContent(string a, string b)
+    {
+        if (new FileInfo(a).Length != new FileInfo(b).Length) return false;
+
+        using var first = File.OpenRead(a);
+        using var second = File.OpenRead(b);
+        return SHA256.HashData(first).AsSpan().SequenceEqual(SHA256.HashData(second));
     }
 }
 

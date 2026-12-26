@@ -22,6 +22,9 @@ public static class LocalSendProtocol
     public const string RegisterPath = "/api/localsend/v2/register";
     public const string PrepareUploadPath = "/api/localsend/v2/prepare-upload";
     public const string UploadPath = "/api/localsend/v2/upload";
+    /// <summary>LocalSend only shows a preview as a message up to this size; longer text travels as a file.</summary>
+    public const int MaxMessageBytes = 8 * 1024;
+
     public const string CancelPath = "/api/localsend/v2/cancel";
 }
 

@@ -12,14 +12,23 @@ public sealed record ReceiveSession(
     string RemoteAddress,
     DeviceInfo Sender,
     IReadOnlyDictionary<string, FileDto> Files,
-    IReadOnlyDictionary<string, string> FileTokens);
+    IReadOnlyDictionary<string, string> FileTokens,
+    bool SenderVerified = false);
 
 /// <summary>
 /// Tracks the single in-flight receive session. The spec allows only one at a time —
 /// a second concurrent prepare-upload is answered with 409.
 /// </summary>
-public sealed class SessionStore
+public sealed class SessionStore(TimeProvider? time = null)
 {
+    /// <summary>A sender that vanished never cancels, so a silent session stops blocking others after this.</summary>
+    public static readonly TimeSpan IdleLimit = TimeSpan.FromSeconds(30);
+
+    readonly TimeProvider _time = time ?? TimeProvider.System;
+    long _lastActivity;
+    int _uploadsRunning;
+    bool _lastUploadFailed;
+
     readonly Lock _gate = new();
     ReceiveSession? _active;
     readonly HashSet<string> _completedFileIds = [];
@@ -30,18 +39,47 @@ public sealed class SessionStore
     }
 
     public ReceiveSession Create(
-        IReadOnlyDictionary<string, FileDto> files, string remoteAddress, DeviceInfo? sender = null)
+        IReadOnlyDictionary<string, FileDto> files, string remoteAddress, DeviceInfo? sender = null,
+        bool senderVerified = false)
     {
         lock (_gate)
         {
-            if (_active is not null)
+            if (_active is not null && !IsAbandoned())
                 throw new SessionBusyException();
 
             var tokens = files.Keys.ToDictionary(id => id, _ => RandomToken());
             _completedFileIds.Clear();
+            _uploadsRunning = 0;
+            _lastUploadFailed = false;
+            _lastActivity = _time.GetTimestamp();
             _active = new ReceiveSession(
-                RandomToken(), remoteAddress, sender ?? new DeviceInfo { Alias = "Unknown" }, files, tokens);
+                RandomToken(), remoteAddress, sender ?? new DeviceInfo { Alias = "Unknown" }, files, tokens,
+                senderVerified);
             return _active;
+        }
+    }
+
+    bool IsAbandoned() =>
+        _uploadsRunning == 0 && (_lastUploadFailed || _time.GetElapsedTime(_lastActivity) >= IdleLimit);
+
+    public void UploadStarted(string sessionId)
+    {
+        lock (_gate)
+        {
+            if (_active?.SessionId != sessionId) return;
+            _uploadsRunning++;
+            _lastUploadFailed = false;
+        }
+    }
+
+    public void UploadEnded(string sessionId, bool succeeded)
+    {
+        lock (_gate)
+        {
+            if (_active?.SessionId != sessionId) return;
+            _uploadsRunning--;
+            _lastUploadFailed = !succeeded;
+            _lastActivity = _time.GetTimestamp();
         }
     }
 

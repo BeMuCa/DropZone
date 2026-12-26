@@ -11,7 +11,18 @@ namespace DropZone.LocalSend.Tests;
 /// </summary>
 public sealed class TransferRoundTripTests : IAsyncLifetime
 {
-    const int Port = 53318;
+    // A free port per run, so two checkouts can run their tests at the same time.
+    static readonly int Port = FreePort();
+
+    static int FreePort()
+    {
+        using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        return ((IPEndPoint)probe.LocalEndpoint).Port;
+    }
+
+    static readonly System.Security.Cryptography.X509Certificates.X509Certificate2 SenderIdentity =
+        SelfSignedCertificate.Create("sender");
 
     LocalSendReceiver _receiver = null!;
     string _downloadFolder = null!;
@@ -51,7 +62,7 @@ public sealed class TransferRoundTripTests : IAsyncLifetime
         Alias = "test-sender",
         DeviceModel = "Windows",
         DeviceType = "desktop",
-        Fingerprint = "sender-fingerprint",
+        Fingerprint = SelfSignedCertificate.FingerprintOf(SenderIdentity),
         Port = 53319,
         Protocol = "https"
     };
@@ -72,7 +83,7 @@ public sealed class TransferRoundTripTests : IAsyncLifetime
         var arrived = new TaskCompletionSource<ReceivedFile>(TaskCreationOptions.RunContinuationsAsynchronously);
         _receiver.FileReceived += f => arrived.TrySetResult(f);
 
-        using var sender = new LocalSendSender(SenderInfo());
+        var sender = new LocalSendSender(SenderInfo(), SenderIdentity);
         await sender.SendAsync(ReceiverPeer, [source]);
 
         var received = await arrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
@@ -93,7 +104,7 @@ public sealed class TransferRoundTripTests : IAsyncLifetime
         _receiver.FileReceived += _ => Interlocked.Increment(ref count);
 
         var reports = new List<SendProgress>();
-        using var sender = new LocalSendSender(SenderInfo());
+        var sender = new LocalSendSender(SenderInfo(), SenderIdentity);
         await sender.SendAsync(ReceiverPeer, sources, new Progress<SendProgress>(p => { lock (reports) reports.Add(p); }));
 
         // Progress is reported asynchronously; give the last callbacks a moment to land.
@@ -110,16 +121,15 @@ public sealed class TransferRoundTripTests : IAsyncLifetime
     [Fact]
     public async Task Rejected_transfer_surfaces_as_an_exception()
     {
-        _receiver.ApproveTransfer = _ => false;
+        _receiver.ApproveTransfer = (_, _) => Task.FromResult(false);
         var source = WriteTempFile([1, 2, 3], $"dropzone-rejected-{Guid.NewGuid():N}.bin");
 
-        using var sender = new LocalSendSender(SenderInfo());
+        var sender = new LocalSendSender(SenderInfo(), SenderIdentity);
 
         var ex = await Assert.ThrowsAsync<SendRejectedException>(
             () => sender.SendAsync(ReceiverPeer, [source]));
 
         Assert.Contains("declined", ex.Message);
-        _receiver.ApproveTransfer = _ => true;
         File.Delete(source);
     }
 
@@ -172,7 +182,7 @@ public sealed class TransferRoundTripTests : IAsyncLifetime
         var fireCount = 0;
         _receiver.TransferCompleted += t => { Interlocked.Increment(ref fireCount); completed.TrySetResult(t); };
 
-        using var sender = new LocalSendSender(SenderInfo());
+        var sender = new LocalSendSender(SenderInfo(), SenderIdentity);
         await sender.SendAsync(ReceiverPeer, sources);
 
         var transfer = await completed.Task.WaitAsync(TimeSpan.FromSeconds(30));
@@ -189,21 +199,129 @@ public sealed class TransferRoundTripTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_text_file_surfaces_as_a_text_message()
+    public async Task A_text_message_arrives_without_leaving_a_file()
     {
-        var source = WriteTempFile("run backup"u8.ToArray(), $"dropzone-msg-{Guid.NewGuid():N}.txt");
-
         var text = new TaskCompletionSource<ReceivedText>(TaskCreationOptions.RunContinuationsAsynchronously);
         _receiver.TextReceived += t => text.TrySetResult(t);
 
-        using var sender = new LocalSendSender(SenderInfo());
-        await sender.SendAsync(ReceiverPeer, [source]);
+        await new LocalSendSender(SenderInfo(), SenderIdentity).SendTextAsync(ReceiverPeer, "run backup");
 
         var message = await text.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
         Assert.Equal("run backup", message.Text);
         Assert.Equal("test-sender", message.Sender.Alias);
+        Assert.True(message.SenderVerified);
+        Assert.Empty(Directory.GetFileSystemEntries(_downloadFolder));
+    }
+
+    [Fact]
+    public async Task A_text_file_is_a_file_and_not_a_message()
+    {
+        var source = WriteTempFile("run backup"u8.ToArray(), $"dropzone-msg-{Guid.NewGuid():N}.txt");
+        var messages = 0;
+        _receiver.TextReceived += _ => Interlocked.Increment(ref messages);
+
+        await new LocalSendSender(SenderInfo(), SenderIdentity).SendAsync(ReceiverPeer, [source]);
+
+        Assert.Equal(0, messages);
+        Assert.Single(Directory.GetFiles(_downloadFolder, "*", SearchOption.AllDirectories));
         File.Delete(source);
+    }
+
+    [Fact]
+    public async Task A_sender_cannot_claim_a_fingerprint_that_is_not_its_own()
+    {
+        var info = SenderInfo();
+        info.Fingerprint = "someone-else";
+
+        await Assert.ThrowsAsync<SendRejectedException>(
+            () => new LocalSendSender(info, SenderIdentity).SendTextAsync(ReceiverPeer, "run backup"));
+    }
+
+    [Fact]
+    public async Task Nothing_is_sent_to_a_device_with_another_certificate()
+    {
+        var impostor = ReceiverPeer with { Fingerprint = "expected-another-device" };
+
+        await Assert.ThrowsAsync<HttpRequestException>(
+            () => new LocalSendSender(SenderInfo(), SenderIdentity).SendTextAsync(impostor, "secret"));
+    }
+
+    [Fact]
+    public async Task A_folder_keeps_its_structure()
+    {
+        var album = Path.Combine(Directory.CreateTempSubdirectory("dropzone-src-").FullName, "Album");
+        Directory.CreateDirectory(Path.Combine(album, "2025"));
+        File.WriteAllText(Path.Combine(album, "top.bin"), "1");
+        File.WriteAllText(Path.Combine(album, "2025", "inner.bin"), "22");
+
+        await new LocalSendSender(SenderInfo(), SenderIdentity).SendAsync(ReceiverPeer, [album]);
+
+        var transfer = Assert.Single(Directory.GetDirectories(_downloadFolder));
+        Assert.Equal("1", File.ReadAllText(Path.Combine(transfer, "Album", "top.bin")));
+        Assert.Equal("22", File.ReadAllText(Path.Combine(transfer, "Album", "2025", "inner.bin")));
+    }
+
+    [Fact]
+    public async Task Pin_is_asked_for_checked_and_locks_out_after_three_wrong_ones()
+    {
+        _receiver.Pin = () => "4711";
+        var sender = new LocalSendSender(SenderInfo(), SenderIdentity);
+
+        await Assert.ThrowsAsync<PinRequiredException>(() => sender.SendTextAsync(ReceiverPeer, "x"));
+        await sender.SendTextAsync(ReceiverPeer, "x", pin: "4711");
+
+        for (var i = 0; i < 3; i++)
+            await Assert.ThrowsAsync<PinRequiredException>(() => sender.SendTextAsync(ReceiverPeer, "x", pin: "0000"));
+
+        var locked = await Assert.ThrowsAsync<SendRejectedException>(
+            () => sender.SendTextAsync(ReceiverPeer, "x", pin: "4711"));
+        Assert.Contains("locked", locked.Message);
+    }
+
+    [Fact]
+    public async Task Cancelling_frees_the_receiver_and_leaves_no_partial_file()
+    {
+        var source = WriteTempFile(new byte[64 * 1024 * 1024], $"dropzone-cancel-{Guid.NewGuid():N}.bin");
+        var sender = new LocalSendSender(SenderInfo(), SenderIdentity);
+        using var cts = new CancellationTokenSource();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => sender.SendAsync(ReceiverPeer, [source], new CancelOnFirstReport(cts), cts.Token));
+
+        var small = WriteTempFile([1], $"dropzone-after-{Guid.NewGuid():N}.bin");
+        await sender.SendAsync(ReceiverPeer, [small]);
+
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        string[] landed;
+        do
+        {
+            landed = Directory.GetFiles(_downloadFolder, "*", SearchOption.AllDirectories);
+            if (landed.Length > 1) await Task.Delay(50);
+        } while (landed.Length > 1 && DateTime.UtcNow < deadline);
+
+        Assert.Equal(Path.GetFileName(small), Path.GetFileName(Assert.Single(landed)));
+        File.Delete(source);
+        File.Delete(small);
+    }
+
+    sealed class CancelOnFirstReport(CancellationTokenSource cts) : IProgress<SendProgress>
+    {
+        public void Report(SendProgress value) => cts.Cancel();
+    }
+
+    [Fact]
+    public async Task A_probe_finds_the_device_and_introduces_us()
+    {
+        var registered = new TaskCompletionSource<Peer>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _receiver.PeerRegistered += p => registered.TrySetResult(p);
+
+        var found = await new PeerProbe(SenderInfo(), SenderIdentity).AskAsync(IPAddress.Loopback, Port);
+
+        Assert.Equal(ReceiverPeer, found);
+        var peer = await registered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("test-sender", peer.Alias);
+        Assert.Equal(53319, peer.Port);
     }
 
     [Fact]
@@ -212,7 +330,7 @@ public sealed class TransferRoundTripTests : IAsyncLifetime
         var a = WriteTempFile([1, 2, 3], $"dropzone-f1-{Guid.NewGuid():N}.bin");
         var b = WriteTempFile([4, 5, 6], $"dropzone-f2-{Guid.NewGuid():N}.bin");
 
-        using var sender = new LocalSendSender(SenderInfo());
+        var sender = new LocalSendSender(SenderInfo(), SenderIdentity);
         await sender.SendAsync(ReceiverPeer, [a]);
         await Task.Delay(1100); // folder name is second-resolution
         await sender.SendAsync(ReceiverPeer, [b]);

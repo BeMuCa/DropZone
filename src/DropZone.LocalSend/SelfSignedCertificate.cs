@@ -9,7 +9,11 @@ namespace DropZone.LocalSend;
 /// </summary>
 public static class SelfSignedCertificate
 {
-    public static X509Certificate2 Create(string commonName = "dropzone")
+    public static X509Certificate2 Create(string commonName = "dropzone") =>
+        // Kestrel needs a cert with an exportable private key attached.
+        X509CertificateLoader.LoadPkcs12(CreatePfx(commonName), null);
+
+    static byte[] CreatePfx(string commonName)
     {
         using var rsa = RSA.Create(2048);
 
@@ -19,12 +23,36 @@ public static class SelfSignedCertificate
         request.CertificateExtensions.Add(
             new X509BasicConstraintsExtension(certificateAuthority: false, false, 0, critical: true));
 
-        var cert = request.CreateSelfSigned(
+        using var cert = request.CreateSelfSigned(
             DateTimeOffset.UtcNow.AddDays(-1),
             DateTimeOffset.UtcNow.AddYears(10));
 
-        // Kestrel needs a cert with an exportable private key attached.
-        return X509CertificateLoader.LoadPkcs12(cert.Export(X509ContentType.Pfx), null);
+        return cert.Export(X509ContentType.Pfx);
+    }
+
+    /// <summary>
+    /// Reuses the certificate stored at <paramref name="path"/>. Peers recognise this device by its
+    /// fingerprint, so a new certificate on every start would make it a stranger every time.
+    /// </summary>
+    public static X509Certificate2 LoadOrCreate(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                var stored = X509CertificateLoader.LoadPkcs12(File.ReadAllBytes(path), null);
+                if (stored.HasPrivateKey && stored.NotAfter > DateTime.Now) return stored;
+            }
+        }
+        catch (CryptographicException)
+        {
+            // Damaged file: replace it with a fresh identity below.
+        }
+
+        var pfx = CreatePfx("dropzone");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, pfx);
+        return X509CertificateLoader.LoadPkcs12(pfx, null);
     }
 
     public static string FingerprintOf(X509Certificate2 certificate) =>

@@ -18,6 +18,7 @@ public sealed class TransferService : IAsyncDisposable
 {
     readonly X509Certificate2 _certificate;
     readonly DeviceInfo _self;
+    readonly PeerProbe _probe;
     readonly IPhoneSource _phone = new MediaDevicesPhoneSource();
 
     LocalSendReceiver? _receiver;
@@ -50,7 +51,7 @@ public sealed class TransferService : IAsyncDisposable
         History = new TransferHistory(settings.HistoryPath);
         Scripts = new ScriptRegistry(settings.ScriptsFolder, settings.ScriptConfigPath, settings.Interpreters);
 
-        _certificate = SelfSignedCertificate.Create("dropzone");
+        _certificate = SelfSignedCertificate.LoadOrCreate(Settings.IdentityPath);
 
         _self = new DeviceInfo
         {
@@ -62,7 +63,15 @@ public sealed class TransferService : IAsyncDisposable
             Protocol = "https",
             Download = false
         };
+
+        _probe = new PeerProbe(_self, _certificate);
     }
+
+    /// <summary>
+    /// Puts a yes/no question to the person at this PC. Null while there is nobody to ask, which
+    /// counts as no.
+    /// </summary>
+    public Func<string, CancellationToken, Task<bool>>? AskPerson { get; set; }
 
     /// <summary>Set when something started but degraded — shown in the UI rather than thrown.</summary>
     public string? StartupWarning { get; private set; }
@@ -72,7 +81,7 @@ public sealed class TransferService : IAsyncDisposable
 
     public async Task StartAsync()
     {
-        _discovery = new PeerDiscovery(_self);
+        _discovery = new PeerDiscovery(_self, _probe);
         _discovery.PeerFound += _ => PeersChanged?.Invoke();
         _discovery.Start();
 
@@ -109,11 +118,14 @@ public sealed class TransferService : IAsyncDisposable
         {
             var receiver = new LocalSendReceiver(_self, _certificate)
             {
-                DownloadFolder = () => Settings.ReceivedFolder
+                DownloadFolder = () => Settings.ReceivedFolder,
+                Pin = () => Settings.Pin,
+                ApproveTransfer = ApproveAsync
             };
 
             receiver.TransferCompleted += OnTransferCompleted;
             receiver.TextReceived += OnTextReceived;
+            receiver.PeerRegistered += peer => _discovery?.Observe(peer);
 
             try
             {
@@ -142,6 +154,22 @@ public sealed class TransferService : IAsyncDisposable
         }
     }
 
+    Task<bool> ApproveAsync(PrepareUploadRequest request, CancellationToken cancellationToken)
+    {
+        if (Settings.AutoAccept) return Task.FromResult(true);
+
+        var size = Human.Bytes(request.Files.Values.Sum(f => f.Size));
+        var names = string.Join("\n", request.Files.Values.Take(5).Select(f => f.FileName));
+        var more = request.Files.Count > 5 ? $"\n+ {request.Files.Count - 5} more" : "";
+
+        return AskAsync(
+            $"{request.Info.Alias} wants to send {request.Files.Count} file(s), {size}:\n\n{names}{more}",
+            cancellationToken);
+    }
+
+    Task<bool> AskAsync(string question, CancellationToken cancellationToken) =>
+        AskPerson?.Invoke(question, cancellationToken) ?? Task.FromResult(false);
+
     void OnTransferCompleted(CompletedTransfer transfer)
     {
         History.Add(new TransferEntry
@@ -159,7 +187,19 @@ public sealed class TransferService : IAsyncDisposable
         HistoryChanged?.Invoke();
     }
 
-    void OnTextReceived(ReceivedText message)
+    async void OnTextReceived(ReceivedText message)
+    {
+        try
+        {
+            await HandleTextAsync(message);
+        }
+        catch (Exception ex)
+        {
+            ScriptInvoked?.Invoke(new ScriptInvocation(message.Text, message.Sender.Alias, false, ex.Message));
+        }
+    }
+
+    async Task HandleTextAsync(ReceivedText message)
     {
         // An answer to something we asked that device, not an instruction for us.
         if (_awaitingReply.TryRemove(message.RemoteAddress, out var waiter))
@@ -168,9 +208,23 @@ public sealed class TransferService : IAsyncDisposable
             return;
         }
 
-        var decision = ScriptGate.Evaluate(message.Text, Settings.AllowRemoteScripts, Scripts);
+        var decision = ScriptGate.Evaluate(message.Text, Settings.AllowRemoteScripts, Scripts, IsPaired(message));
 
-        if (decision.Outcome == ScriptGateOutcome.NotACommand) return;
+        if (decision.Outcome == ScriptGateOutcome.NotACommand)
+        {
+            History.Add(new TransferEntry
+            {
+                Direction = TransferDirection.Received,
+                PeerAlias = message.Sender.Alias,
+                PeerKind = PeerKindMapper.From(message.Sender.DeviceType),
+                Text = message.Text
+            });
+            HistoryChanged?.Invoke();
+            return;
+        }
+
+        if (decision.Outcome == ScriptGateOutcome.NotPaired && await PairAsync(message))
+            decision = ScriptGate.Evaluate(message.Text, Settings.AllowRemoteScripts, Scripts, senderPaired: true);
 
         if (decision.Outcome == ScriptGateOutcome.HelpRequested)
         {
@@ -201,6 +255,34 @@ public sealed class TransferService : IAsyncDisposable
         }
     }
 
+    bool IsPaired(ReceivedText message) =>
+        message.SenderVerified && Settings.IsPaired(message.Sender.Fingerprint);
+
+    /// <summary>The first script a device asks for is the moment to decide whether it may.</summary>
+    async Task<bool> PairAsync(ReceivedText message)
+    {
+        if (!message.SenderVerified || Interlocked.Exchange(ref _pairing, 1) == 1) return false;
+
+        try
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+            if (!await AskAsync(
+                    $"{message.Sender.Alias} ({message.RemoteAddress}) wants to start \"{message.Text}\".\n\n" +
+                    "Pair it? It can then start every script ticked for remote start.", limit.Token))
+                return false;
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _pairing, 0);
+        }
+
+        Settings.PairedDevices.Add(new PairedDevice(message.Sender.Fingerprint, message.Sender.Alias));
+        Settings.Save();
+        return true;
+    }
+
+    int _pairing;
+
     /// <summary>Answers the device that sent a command, using the address the request arrived on.</summary>
     async Task ReplyAsync(ReceivedText message, string text)
     {
@@ -223,18 +305,36 @@ public sealed class TransferService : IAsyncDisposable
         }
     }
 
-    public async Task ScanAsync()
+    /// <summary>
+    /// Announces us, which is enough on most networks. A thorough scan also asks every address
+    /// around ours, for networks that do not carry multicast.
+    /// </summary>
+    public async Task ScanAsync(bool thorough = false, CancellationToken cancellationToken = default)
     {
-        if (_discovery is not null)
-            await _discovery.AnnounceAsync();
+        if (_discovery is null) return;
 
+        await _discovery.AnnounceAsync();
         PeersChanged?.Invoke();
+
+        if (!thorough) return;
+
+        foreach (var peer in await _probe.ScanSubnetsAsync(PeerDiscovery.UsableInterfaceAddresses(), cancellationToken))
+            _discovery.Observe(peer);
     }
 
-    public async Task SendAsync(Peer peer, IReadOnlyList<string> files, IProgress<SendProgress>? progress)
+    /// <summary>Adds a device by address. Null when no LocalSend device answers there.</summary>
+    public async Task<Peer?> AddPeerAsync(System.Net.IPAddress address)
     {
-        using var sender = new LocalSendSender(_self);
-        await sender.SendAsync(peer, files, progress);
+        var peer = await _probe.AskAsync(address) ?? await _probe.AskAsync(address, protocol: "http");
+        if (peer is not null) _discovery?.Observe(peer);
+        return peer;
+    }
+
+    public async Task SendAsync(
+        Peer peer, IReadOnlyList<string> paths, IProgress<SendProgress>? progress,
+        CancellationToken cancellationToken = default, string? pin = null)
+    {
+        await new LocalSendSender(_self, _certificate).SendAsync(peer, paths, progress, cancellationToken, pin);
 
         History.Add(new TransferEntry
         {
@@ -242,42 +342,29 @@ public sealed class TransferService : IAsyncDisposable
             PeerAlias = peer.Alias,
             PeerKind = PeerKind.Unknown,
             When = DateTime.Now,
-            Folder = Path.GetDirectoryName(files[0]),
-            Files = files.Select(p => new TransferFile(Path.GetFileName(p), p, new FileInfo(p).Length)).ToList()
+            Folder = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(paths[0])),
+            Files = LocalSendSender.Expand(paths)
+                .Select(f => new TransferFile(f.Name, f.Path, new FileInfo(f.Path).Length)).ToList()
         });
 
         HistoryChanged?.Invoke();
     }
 
     /// <summary>Sends a plain text message — this is how a script is triggered on another device.</summary>
-    public async Task SendTextAsync(Peer peer, string text, bool recordInHistory = true)
+    public async Task SendTextAsync(Peer peer, string text, bool recordInHistory = true, string? pin = null)
     {
-        var temp = Path.Combine(Path.GetTempPath(), $"dropzone-message-{Guid.NewGuid():N}.txt");
-        await File.WriteAllTextAsync(temp, text);
+        await new LocalSendSender(_self, _certificate).SendTextAsync(peer, text, pin: pin);
 
-        try
+        if (!recordInHistory) return;
+
+        History.Add(new TransferEntry
         {
-            using var sender = new LocalSendSender(_self);
-            await sender.SendAsync(peer, [temp]);
+            Direction = TransferDirection.Sent,
+            PeerAlias = peer.Alias,
+            Text = text
+        });
 
-            if (recordInHistory)
-            {
-                History.Add(new TransferEntry
-                {
-                    Direction = TransferDirection.Sent,
-                    PeerAlias = peer.Alias,
-                    PeerKind = PeerKind.Unknown,
-                    When = DateTime.Now,
-                    Files = [new TransferFile(Shorten(text), temp, text.Length)]
-                });
-
-                HistoryChanged?.Invoke();
-            }
-        }
-        finally
-        {
-            File.Delete(temp);
-        }
+        HistoryChanged?.Invoke();
     }
 
     /// <summary>
@@ -308,8 +395,6 @@ public sealed class TransferService : IAsyncDisposable
             _awaitingReply.TryRemove(address, out _);
         }
     }
-
-    static string Shorten(string text) => text.Length <= 40 ? text : text[..37] + "...";
 
     public PhoneStatus PhoneStatus() => _phone.Status();
 

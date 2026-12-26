@@ -45,7 +45,11 @@ public static class ExampleScripts
 
         $remote = @{}
         if (Test-Path $config) {
-            try { $remote = Get-Content $config -Raw | ConvertFrom-Json -AsHashtable } catch { }
+            # Not -AsHashtable: Windows PowerShell 5.1 does not have it.
+            try {
+                (Get-Content $config -Raw | ConvertFrom-Json).PSObject.Properties |
+                    ForEach-Object { $remote[$_.Name] = $_.Value }
+            } catch { }
         }
 
         $lines = Get-ChildItem $folder -File |

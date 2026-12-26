@@ -22,10 +22,11 @@ public sealed record Peer(string Alias, string Fingerprint, IPAddress Address, i
 public sealed class PeerDiscovery : IDisposable
 {
     readonly DeviceInfo _self;
+    readonly PeerProbe _probe;
     readonly UdpClient _listener;
     readonly IPAddress _group;
     readonly IPEndPoint _multicastEndpoint;
-    readonly ConcurrentDictionary<string, Peer> _peers = new();
+    readonly ConcurrentDictionary<string, Peer> _peers = new(StringComparer.OrdinalIgnoreCase);
     CancellationTokenSource? _cts;
 
     public event Action<Peer>? PeerFound;
@@ -40,9 +41,10 @@ public sealed class PeerDiscovery : IDisposable
 
     public bool CanListen => BindFailure is null;
 
-    public PeerDiscovery(DeviceInfo self)
+    public PeerDiscovery(DeviceInfo self, PeerProbe probe)
     {
         _self = self;
+        _probe = probe;
         _group = IPAddress.Parse(LocalSendProtocol.MulticastAddress);
         _multicastEndpoint = new IPEndPoint(_group, LocalSendProtocol.DefaultPort);
 
@@ -144,6 +146,21 @@ public sealed class PeerDiscovery : IDisposable
         }
     }
 
+    /// <summary>
+    /// Records a device however it was heard of: its own announcement, its registration with our
+    /// receiver, or its answer to a probe. A device that comes back on a new address replaces itself.
+    /// </summary>
+    public void Observe(Peer peer)
+    {
+        if (string.IsNullOrEmpty(peer.Fingerprint) ||
+            peer.Fingerprint.Equals(_self.Fingerprint, StringComparison.OrdinalIgnoreCase)) return;
+
+        if (_peers.TryGetValue(peer.Fingerprint, out var known) && known == peer) return;
+
+        _peers[peer.Fingerprint] = peer;
+        PeerFound?.Invoke(peer);
+    }
+
     async Task ListenAsync(CancellationToken token)
     {
         while (!token.IsCancellationRequested)
@@ -175,13 +192,21 @@ public sealed class PeerDiscovery : IDisposable
                 info.Port ?? LocalSendProtocol.DefaultPort,
                 info.Protocol ?? "http");
 
-            if (_peers.TryAdd(peer.Fingerprint, peer))
-                PeerFound?.Invoke(peer);
+            Observe(peer);
 
             // Someone asked who is here — reply so they learn about us.
             if (info.Announce == true)
-                await SendAsync(announce: false);
+                _ = AnswerAsync(peer);
         }
+    }
+
+    /// <summary>The protocol answers an announcement over HTTP; multicast is the fallback.</summary>
+    async Task AnswerAsync(Peer peer)
+    {
+        if (await _probe.AskAsync(peer.Address, peer.Port, peer.Protocol) is { } proven)
+            Observe(proven);
+        else
+            await SendAsync(announce: false);
     }
 
     public void Dispose()

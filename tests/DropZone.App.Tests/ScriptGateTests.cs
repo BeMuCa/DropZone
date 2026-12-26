@@ -28,7 +28,7 @@ public sealed class ScriptGateTests : IDisposable
     {
         MakeScript("backup.ps1", remoteEnabled: true);
 
-        var decision = ScriptGate.Evaluate("hey, are you there?", true, Registry);
+        var decision = ScriptGate.Evaluate("hey, are you there?", true, Registry, senderPaired: true);
 
         Assert.Equal(ScriptGateOutcome.NotACommand, decision.Outcome);
         Assert.False(decision.IsAllowed);
@@ -39,7 +39,7 @@ public sealed class ScriptGateTests : IDisposable
     {
         MakeScript("backup.ps1", remoteEnabled: true);
 
-        var decision = ScriptGate.Evaluate("run backup", allowRemoteScripts: false, Registry);
+        var decision = ScriptGate.Evaluate("run backup", allowRemoteScripts: false, Registry, senderPaired: true);
 
         Assert.Equal(ScriptGateOutcome.MasterSwitchOff, decision.Outcome);
         Assert.False(decision.IsAllowed);
@@ -51,7 +51,7 @@ public sealed class ScriptGateTests : IDisposable
     {
         MakeScript("backup.ps1", remoteEnabled: false);
 
-        var decision = ScriptGate.Evaluate("run backup", allowRemoteScripts: true, Registry);
+        var decision = ScriptGate.Evaluate("run backup", allowRemoteScripts: true, Registry, senderPaired: true);
 
         Assert.Equal(ScriptGateOutcome.NotEnabled, decision.Outcome);
         Assert.False(decision.IsAllowed);
@@ -66,7 +66,7 @@ public sealed class ScriptGateTests : IDisposable
     {
         MakeScript("backup.ps1", remoteEnabled: true);
 
-        var decision = ScriptGate.Evaluate(message, allowRemoteScripts: true, Registry);
+        var decision = ScriptGate.Evaluate(message, allowRemoteScripts: true, Registry, senderPaired: true);
 
         Assert.False(decision.IsAllowed);
         Assert.Equal(ScriptGateOutcome.NotACommand, decision.Outcome);
@@ -77,7 +77,7 @@ public sealed class ScriptGateTests : IDisposable
     {
         MakeScript("backup.ps1", remoteEnabled: true);
 
-        var decision = ScriptGate.Evaluate("backup", allowRemoteScripts: true, Registry);
+        var decision = ScriptGate.Evaluate("backup", allowRemoteScripts: true, Registry, senderPaired: true);
 
         Assert.True(decision.IsAllowed);
         Assert.Equal("backup.ps1", decision.Script!.Name);
@@ -88,7 +88,7 @@ public sealed class ScriptGateTests : IDisposable
     {
         MakeScript("backup.ps1", remoteEnabled: true);
 
-        var decision = ScriptGate.Evaluate("help", allowRemoteScripts: true, Registry);
+        var decision = ScriptGate.Evaluate("help", allowRemoteScripts: true, Registry, senderPaired: true);
 
         Assert.Equal(ScriptGateOutcome.HelpRequested, decision.Outcome);
         Assert.False(decision.IsAllowed);
@@ -123,7 +123,7 @@ public sealed class ScriptGateTests : IDisposable
     {
         MakeScript("backup.ps1", remoteEnabled: true);
 
-        var decision = ScriptGate.Evaluate("run backup", allowRemoteScripts: true, Registry);
+        var decision = ScriptGate.Evaluate("run backup", allowRemoteScripts: true, Registry, senderPaired: true);
 
         Assert.True(decision.IsAllowed);
         Assert.Equal("backup.ps1", decision.Script!.Name);
@@ -135,7 +135,7 @@ public sealed class ScriptGateTests : IDisposable
     {
         MakeScript("play.ps1", remoteEnabled: true);
 
-        var decision = ScriptGate.Evaluate("run play Bohemian Rhapsody", allowRemoteScripts: true, Registry);
+        var decision = ScriptGate.Evaluate("run play Bohemian Rhapsody", allowRemoteScripts: true, Registry, senderPaired: true);
 
         Assert.True(decision.IsAllowed);
         Assert.Equal("Bohemian Rhapsody", decision.Arguments);
@@ -148,7 +148,7 @@ public sealed class ScriptGateTests : IDisposable
     {
         MakeScript("backup.ps1", remoteEnabled: true);
 
-        var decision = ScriptGate.Evaluate(message, allowRemoteScripts: true, Registry);
+        var decision = ScriptGate.Evaluate(message, allowRemoteScripts: true, Registry, senderPaired: true);
 
         Assert.Equal(ScriptGateOutcome.NotACommand, decision.Outcome);
     }
@@ -158,8 +158,32 @@ public sealed class ScriptGateTests : IDisposable
     {
         MakeScript("backup.ps1", remoteEnabled: true);
 
-        var decision = ScriptGate.Evaluate("Hi team,\nrun backup before you leave", true, Registry);
+        var decision = ScriptGate.Evaluate("Hi team,\nrun backup before you leave", true, Registry, senderPaired: true);
 
         Assert.Equal(ScriptGateOutcome.NotACommand, decision.Outcome);
+    }
+
+    [Fact]
+    public void An_unpaired_device_cannot_start_even_an_enabled_script()
+    {
+        MakeScript("backup.ps1", remoteEnabled: true);
+
+        var decision = ScriptGate.Evaluate("backup", allowRemoteScripts: true, Registry, senderPaired: false);
+
+        Assert.Equal(ScriptGateOutcome.NotPaired, decision.Outcome);
+        Assert.False(decision.IsAllowed);
+    }
+
+    [Theory]
+    [InlineData("5 & calc")]
+    [InlineData("5 | calc")]
+    [InlineData("5 > out.txt")]
+    [InlineData("%PATH%")]
+    public void Batch_arguments_cannot_smuggle_a_second_command(string arguments)
+    {
+        MakeScript("timer.bat", remoteEnabled: true);
+        var script = Registry.All().Single(s => s.Name == "timer.bat");
+
+        Assert.Throws<ArgumentException>(() => Registry.Run(script, arguments));
     }
 }

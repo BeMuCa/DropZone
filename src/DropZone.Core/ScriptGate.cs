@@ -14,6 +14,9 @@ public enum ScriptGateOutcome
     /// <summary>No such script, or it is not ticked for remote start.</summary>
     NotEnabled,
 
+    /// <summary>The script is enabled, but this device has not been paired with this PC.</summary>
+    NotPaired,
+
     Allowed
 }
 
@@ -30,7 +33,7 @@ public sealed record ScriptGateDecision(
 /// </summary>
 public static class ScriptGate
 {
-    public static ScriptGateDecision Evaluate(string? message, bool allowRemoteScripts, ScriptRegistry registry)
+    public static ScriptGateDecision Evaluate(string? message, bool allowRemoteScripts, ScriptRegistry registry, bool senderPaired)
     {
         if (ScriptCommandParser.IsHelpRequest(message))
             return new ScriptGateDecision(ScriptGateOutcome.HelpRequested, null, null, "Listing commands");
@@ -63,6 +66,10 @@ public static class ScriptGate
                     ScriptGateOutcome.NotEnabled, null, command.Arguments, "Not enabled for remote start")
                 : new ScriptGateDecision(ScriptGateOutcome.NotACommand, null, null, "Not a command");
         }
+
+        if (!senderPaired)
+            return new ScriptGateDecision(
+                ScriptGateOutcome.NotPaired, script, command.Arguments, "This device is not paired");
 
         return new ScriptGateDecision(ScriptGateOutcome.Allowed, script, command.Arguments, "Started");
     }

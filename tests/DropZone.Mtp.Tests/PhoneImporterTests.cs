@@ -96,6 +96,32 @@ public sealed class PhoneImporterTests : IDisposable
     }
 
     [Fact]
+    public async Task Same_name_in_two_folders_of_one_month_keeps_both_photos()
+    {
+        var source = new FakePhoneSource(
+            Photo("IMG_0001.JPG", 10, "202508_a"), Photo("IMG_0001.JPG", 20, "202508_b"));
+
+        var result = await new PhoneImporter(source, new FakeLedger()).ImportAsync(_destination);
+
+        var folder = Path.Combine(_destination, "2025", "2025-08");
+        Assert.Equal(2, result.Copied);
+        Assert.Equal(10, new FileInfo(Path.Combine(folder, "IMG_0001.JPG")).Length);
+        Assert.Equal(20, new FileInfo(Path.Combine(folder, "IMG_0001 (2).JPG")).Length);
+        Assert.Equal(2, Directory.GetFiles(folder).Length);
+    }
+
+    [Fact]
+    public async Task A_file_already_on_disk_is_not_duplicated_when_the_ledger_is_lost()
+    {
+        var source = new FakePhoneSource(Photo("a.JPG"));
+
+        await new PhoneImporter(source, new FakeLedger()).ImportAsync(_destination);
+        await new PhoneImporter(source, new FakeLedger()).ImportAsync(_destination);
+
+        Assert.Single(Directory.GetFiles(_destination, "*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
     public async Task A_failing_file_does_not_abort_the_rest()
     {
         var source = new FakePhoneSource(Photo("good1.JPG"), Photo("bad.JPG"), Photo("good2.JPG"))

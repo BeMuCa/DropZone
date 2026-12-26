@@ -20,6 +20,9 @@ public sealed record TransferEntry
     public DateTime When { get; init; } = DateTime.Now;
     public IReadOnlyList<TransferFile> Files { get; init; } = [];
 
+    /// <summary>The message itself, for an entry that was text rather than files.</summary>
+    public string? Text { get; init; }
+
     /// <summary>Folder to reveal when the entry is clicked. For sends, the first file's folder.</summary>
     public string? Folder { get; init; }
 
@@ -27,9 +30,9 @@ public sealed record TransferEntry
     public long TotalBytes => Files.Sum(f => f.Size);
 
     [JsonIgnore]
-    public string Summary => Files.Count == 1
+    public string Summary => Text ?? (Files.Count == 1
         ? Files[0].FileName
-        : $"{Files.Count} files";
+        : $"{Files.Count} files");
 }
 
 public static class PeerKindMapper

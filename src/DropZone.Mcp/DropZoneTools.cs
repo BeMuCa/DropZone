@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using DropZone.Core;
 using DropZone.LocalSend;
@@ -111,15 +112,15 @@ public static class DropZoneTools
     }
 
     [McpServerTool(Name = "send_files")]
-    [Description("Send files from this PC to another device, matched on the alias or fingerprint that discover_peers reported.")]
+    [Description("Send files or whole folders from this PC to another device, matched on the alias or fingerprint that discover_peers reported.")]
     public static async Task<string> SendFiles(
         [Description("Alias or fingerprint of the receiving device.")] string peer,
-        [Description("Full paths of the files to send.")] string[] paths,
+        [Description("Full paths of the files or folders to send.")] string[] paths,
         CancellationToken cancellationToken = default)
     {
         if (paths.Length == 0) return "No files given.";
 
-        var missing = paths.Where(path => !File.Exists(path)).ToList();
+        var missing = paths.Where(path => !Path.Exists(path)).ToList();
         if (missing.Count > 0) return $"Not found: {string.Join(", ", missing)}";
 
         var answer = await AppBridge.AskAsync(
@@ -132,11 +133,9 @@ public static class DropZoneTools
         var match = await ResolveStandaloneAsync(peer, cancellationToken);
         if (match.Peer is null) return match.Problem!;
 
-        using var sender = new LocalSendSender(Self());
-
         try
         {
-            await sender.SendAsync(match.Peer, paths, null, cancellationToken);
+            await new LocalSendSender(Self(), Identity).SendAsync(match.Peer, paths, null, cancellationToken);
         }
         catch (SendRejectedException ex)
         {
@@ -342,14 +341,9 @@ public static class DropZoneTools
         var match = await ResolveStandaloneAsync(peer, cancellationToken);
         if (match.Peer is null) return match.Problem!;
 
-        // LocalSend carries a message as a small text file, which is also how a script is triggered.
-        var temp = Path.Combine(Path.GetTempPath(), $"dropzone-message-{Guid.NewGuid():N}.txt");
-        await File.WriteAllTextAsync(temp, text, cancellationToken);
-
         try
         {
-            using var sender = new LocalSendSender(Self());
-            await sender.SendAsync(match.Peer, [temp], null, cancellationToken);
+            await new LocalSendSender(Self(), Identity).SendTextAsync(match.Peer, text, cancellationToken);
         }
         catch (SendRejectedException ex)
         {
@@ -358,10 +352,6 @@ public static class DropZoneTools
         catch (HttpRequestException ex)
         {
             return $"Could not reach {match.Peer.Alias} at {match.Peer.BaseUrl}: {ex.Message}";
-        }
-        finally
-        {
-            File.Delete(temp);
         }
 
         return $"Sent to {match.Peer.Alias}: {text}";
@@ -387,7 +377,7 @@ public static class DropZoneTools
     static async Task<(IReadOnlyList<Peer> Peers, string? BindFailure)> FindPeersAsync(
         int seconds, CancellationToken cancellationToken)
     {
-        using var discovery = new PeerDiscovery(Self());
+        using var discovery = new PeerDiscovery(Self(), new PeerProbe(Self(), Identity));
         discovery.Start();
         await discovery.AnnounceAsync();
         await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(seconds, 1, 30)), cancellationToken);
@@ -404,7 +394,7 @@ public static class DropZoneTools
         Alias = Config.Alias,
         DeviceModel = "Windows",
         DeviceType = "desktop",
-        Fingerprint = Fingerprint,
+        Fingerprint = SelfSignedCertificate.FingerprintOf(Identity),
         Port = LocalSendProtocol.DefaultPort,
         Protocol = "https",
         Download = false
@@ -416,13 +406,6 @@ public static class DropZoneTools
     /// <summary>The same settings file the tray app reads, so both agree on folders and alias.</summary>
     static readonly Settings Config = Settings.Load();
 
-    // A peer identifies us by this fingerprint, so mint one identity per process rather than
-    // a new one on every call.
-    static readonly string Fingerprint = CreateFingerprint();
-
-    static string CreateFingerprint()
-    {
-        using var certificate = SelfSignedCertificate.Create("dropzone");
-        return SelfSignedCertificate.FingerprintOf(certificate);
-    }
+    /// <summary>The tray app's own certificate, so a peer sees one device whichever process sends.</summary>
+    static readonly X509Certificate2 Identity = SelfSignedCertificate.LoadOrCreate(Settings.IdentityPath);
 }
