@@ -142,9 +142,19 @@ public sealed class LocalSendInteropTests : IAsyncLifetime
         var text = new TaskCompletionSource<ReceivedText>(TaskCreationOptions.RunContinuationsAsynchronously);
         _receiver.TextReceived += t => text.TrySetResult(t);
 
-        Cli("--alias", "real-localsend", "--port", _cliPort.ToString(), "send", "--to", Self.Alias, "--text", "Timer 5");
+        // The CLI looks for its target once, for 500 ms, and quits when a busy machine is slower.
+        var exitCodes = new List<int>();
+        var deadline = DateTime.UtcNow.AddSeconds(25);
+        while (!text.Task.IsCompleted && DateTime.UtcNow < deadline)
+        {
+            var cli = Cli("--alias", "real-localsend", "--port", _cliPort.ToString(),
+                "send", "--to", Self.Alias, "--text", "Timer 5");
+            await Task.WhenAny(text.Task, cli.WaitForExitAsync(), Task.Delay(deadline - DateTime.UtcNow));
+            if (cli.HasExited) exitCodes.Add(cli.ExitCode);
+        }
 
-        var message = await text.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.True(text.Task.IsCompleted, $"No message arrived. CLI exit codes: {string.Join(", ", exitCodes)}");
+        var message = await text.Task;
 
         Assert.Equal("Timer 5", message.Text);
         Assert.Equal("real-localsend", message.Sender.Alias);
