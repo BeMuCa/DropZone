@@ -31,6 +31,9 @@ public interface IPhoneSource
     void Scan(Action<MtpItem> onItem, IProgress<ScanProgress>? progress, CancellationToken cancellationToken);
 
     void CopyTo(MtpItem item, string destinationFile, CancellationToken cancellationToken = default);
+
+    /// <summary>The small preview the phone keeps for a file, or null when there is none.</summary>
+    byte[]? Thumbnail(MtpItem item);
 }
 
 public static class PhoneSourceExtensions
@@ -232,4 +235,13 @@ public sealed class MediaDevicesPhoneSource : IPhoneSource
             return 0;
         }, cancellationToken);
     }
+
+    public byte[]? Thumbnail(MtpItem item) => WithDevice(device =>
+    {
+        if (device is null) return null;
+
+        using var picture = new MemoryStream();
+        device.DownloadThumbnail(item.Path, picture);
+        return picture.Length == 0 ? null : picture.ToArray();
+    });
 }

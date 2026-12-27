@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -26,6 +27,9 @@ public partial class PopupWindow : Window
     readonly ObservableCollection<HistoryRow> _received = [];
     readonly ObservableCollection<MediaRow> _photos = [];
     readonly ObservableCollection<MediaRow> _videos = [];
+    readonly ListCollectionView _shownPhotos;
+    readonly ListCollectionView _shownVideos;
+    MediaFilter _months = new();
     readonly ObservableCollection<ScriptRow> _scripts = [];
     readonly ObservableCollection<RunRow> _runs = [];
     readonly ObservableCollection<InterpreterRow> _interpreters = [];
@@ -35,7 +39,7 @@ public partial class PopupWindow : Window
     readonly System.Collections.Concurrent.ConcurrentQueue<MtpItem> _incoming = new();
     CancellationTokenSource? _phoneCts;
     DispatcherTimer? _flushTimer;
-    bool _phoneBusy;
+    IDisposable? _phoneLease;
     bool _suppressToggleEvents;
 
     public PopupWindow(TransferService service)
@@ -47,8 +51,9 @@ public partial class PopupWindow : Window
         OutgoingList.ItemsSource = _outgoing;
         SentList.ItemsSource = _sent;
         ReceivedList.ItemsSource = _received;
-        PhotoList.ItemsSource = _photos;
-        VideoList.ItemsSource = _videos;
+        PhotoList.ItemsSource = _shownPhotos = new ListCollectionView(_photos) { Filter = InMonths };
+        VideoList.ItemsSource = _shownVideos = new ListCollectionView(_videos) { Filter = InMonths };
+        RefreshMonths();
         ScriptList.ItemsSource = _scripts;
         RunList.ItemsSource = _runs;
         RuleList.ItemsSource = _rules;
@@ -465,12 +470,12 @@ public partial class PopupWindow : Window
     {
         // The phone tolerates one conversation at a time, and a status check disconnects when
         // it finishes — which would pull the rug out from under a running scan or import.
-        if (_phoneBusy) return;
+        if (_service.Phone.IsBusy) return;
 
         PhoneStatusText.Text = "Checking…";
         var status = await Task.Run(_service.PhoneStatus);
 
-        if (_phoneBusy) return;
+        if (_service.Phone.IsBusy) return;
 
         PhoneStatusText.Text = status.Describe();
         PhoneScanButton.IsEnabled = status is { Connected: true, Unlocked: true };
@@ -498,7 +503,7 @@ public partial class PopupWindow : Window
         var flushed = 0;
         while (flushed < 500 && _incoming.TryDequeue(out var item))
         {
-            var row = new MediaRow(item);
+            var row = new MediaRow(item, _service.Thumbnails);
             if (MediaClassifier.Classify(item.Name) == MediaKind.Video) _videos.Add(row);
             else _photos.Add(row);
             flushed++;
@@ -506,29 +511,49 @@ public partial class PopupWindow : Window
 
         if (flushed == 0) return;
 
-        PhotosTab.Header = $"Photos ({_photos.Count})";
-        VideosTab.Header = $"Videos ({_videos.Count})";
+        ShowCounts();
         ImportButton.IsEnabled = _photos.Count + _videos.Count > 0;
+    }
+
+    /// <summary>Fills the list in one go, as a finished scan leaves it.</summary>
+    internal void ShowMedia(IEnumerable<MtpItem> items)
+    {
+        foreach (var item in items) _incoming.Enqueue(item);
+        FinishMedia();
+    }
+
+    void FinishMedia()
+    {
+        while (!_incoming.IsEmpty) FlushMediaBuffer(null, EventArgs.Empty);
+        _flushTimer?.Stop();
+        RefreshMonths();
     }
 
     async void PhoneScan_Click(object sender, RoutedEventArgs e)
     {
-        if (_phoneBusy)
+        if (_phoneLease is not null)
         {
             _phoneCts?.Cancel();
             return;
         }
 
+        if ((_phoneLease = _service.Phone.TryEnter()) is null)
+        {
+            PhoneStatusText.Text = "The phone is busy";
+            return;
+        }
+
         _phoneCts = new CancellationTokenSource();
-        _phoneBusy = true;
 
         PhoneScanButton.Content = "Stop";
         PhoneProgress.Visibility = Visibility.Visible;
         PhoneProgress.IsIndeterminate = false;
         PhoneProgress.Value = 0;
 
+        _service.Thumbnails.Clear();
         _photos.Clear();
         _videos.Clear();
+        ShowCounts();
         _incoming.Clear();
         StartMediaFlushTimer();
 
@@ -557,9 +582,8 @@ public partial class PopupWindow : Window
         }
         finally
         {
-            _phoneBusy = false;
-            FlushMediaBuffer(null, EventArgs.Empty);
-            _flushTimer?.Stop();
+            ReleasePhone();
+            FinishMedia();
 
             PhoneProgress.Visibility = Visibility.Collapsed;
             PhoneScanButton.Content = "Scan";
@@ -572,12 +596,60 @@ public partial class PopupWindow : Window
 
     void SelectAll_Click(object sender, RoutedEventArgs e)
     {
-        foreach (var row in AllMedia()) row.Selected = true;
+        foreach (var row in ShownMedia()) row.Selected = true;
+        ShowCounts();
     }
 
     void SelectNone_Click(object sender, RoutedEventArgs e)
     {
         foreach (var row in AllMedia()) row.Selected = false;
+        ShowCounts();
+    }
+
+    void MediaTick_Click(object sender, RoutedEventArgs e) => ShowCounts();
+
+    IEnumerable<MediaRow> ShownMedia() => _shownPhotos.Cast<MediaRow>().Concat(_shownVideos.Cast<MediaRow>());
+
+    bool InMonths(object row) => _months.Matches(((MediaRow)row).Item);
+
+    void ShowCounts()
+    {
+        PhotosTab.Header = $"Photos ({_shownPhotos.Count})";
+        VideosTab.Header = $"Videos ({_shownVideos.Count})";
+
+        // Ticks outside the shown months still count, so say how many there are.
+        var ticked = AllMedia().Count(r => r.Selected);
+        ImportButton.Content = ticked == 0 ? "Import selected" : $"Import {ticked} selected";
+    }
+
+    /// <summary>Offers the months the list holds and keeps the chosen ones where they still exist.</summary>
+    void RefreshMonths()
+    {
+        var choices = MonthChoice.For(AllMedia());
+
+        foreach (var box in new[] { FromMonthBox, ToMonthBox })
+        {
+            var chosen = box.SelectedItem as MonthChoice;
+            box.ItemsSource = choices;
+            box.SelectedItem = chosen is not null && choices.Contains(chosen) ? chosen : choices[0];
+        }
+    }
+
+    void Month_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        _months = new MediaFilter(
+            FromMonth: (FromMonthBox.SelectedItem as MonthChoice)?.Month,
+            ToMonth: (ToMonthBox.SelectedItem as MonthChoice)?.Month);
+
+        _shownPhotos.Refresh();
+        _shownVideos.Refresh();
+        ShowCounts();
+    }
+
+    void ReleasePhone()
+    {
+        _phoneLease?.Dispose();
+        _phoneLease = null;
     }
 
     void OpenPhotos_Click(object sender, RoutedEventArgs e)
@@ -595,14 +667,13 @@ public partial class PopupWindow : Window
             return;
         }
 
-        if (_phoneBusy)
+        if (_phoneLease is not null || (_phoneLease = _service.Phone.TryEnter()) is null)
         {
-            PhoneStatusText.Text = "Wait for the scan to finish, or press Stop";
+            PhoneStatusText.Text = "Wait until the phone is free, or press Stop";
             return;
         }
 
         _phoneCts = new CancellationTokenSource();
-        _phoneBusy = true;
 
         ImportButton.IsEnabled = false;
         PhoneScanButton.IsEnabled = false;
@@ -634,7 +705,7 @@ public partial class PopupWindow : Window
         }
         finally
         {
-            _phoneBusy = false;
+            ReleasePhone();
             PhoneProgress.Visibility = Visibility.Collapsed;
             ImportButton.IsEnabled = true;
             PhoneScanButton.IsEnabled = true;

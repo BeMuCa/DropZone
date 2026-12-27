@@ -18,7 +18,7 @@ public sealed class TransferService : IAsyncDisposable
     readonly X509Certificate2 _certificate;
     readonly DeviceInfo _self;
     readonly PeerProbe _probe;
-    readonly IPhoneSource _phone = new MediaDevicesPhoneSource();
+    readonly IPhoneSource _phone;
 
     LocalSendReceiver? _receiver;
     PeerDiscovery? _discovery;
@@ -37,9 +37,11 @@ public sealed class TransferService : IAsyncDisposable
     public event Action? HistoryChanged;
     public event Action<ScriptInvocation>? ScriptInvoked;
 
-    public TransferService(Settings settings)
+    public TransferService(Settings settings, IPhoneSource? phone = null)
     {
         Settings = settings;
+        _phone = phone ?? new MediaDevicesPhoneSource();
+        Thumbnails = new ThumbnailLoader(_phone, () => Phone.IsBusy);
         settings.EnsureFolders();
         ExampleScripts.SeedIfEmpty(settings.ScriptsFolder);
 
@@ -408,6 +410,11 @@ public sealed class TransferService : IAsyncDisposable
             peer.Address.ToString(),
             limit => new LocalSendSender(_self, _certificate).SendTextAsync(peer, text, limit), timeout);
     }
+
+    /// <summary>Taken by whoever scans or imports, so that nobody else does at the same time.</summary>
+    public PhoneGate Phone { get; } = new();
+
+    public ThumbnailLoader Thumbnails { get; }
 
     public PhoneStatus PhoneStatus() => _phone.Status();
 

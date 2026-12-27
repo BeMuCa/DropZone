@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Text.RegularExpressions;
 using DropZone.Core;
 using DropZone.LocalSend;
@@ -82,9 +84,51 @@ public sealed class HistoryRow(TransferEntry entry)
           (Entry.Folder is { } folder ? $"\n\n{folder}" : "");
 }
 
-public sealed class MediaRow(MtpItem item) : Notifier
+public sealed class MediaRow(MtpItem item, ThumbnailLoader thumbnails) : Notifier
 {
     bool _selected;
+    bool _asked;
+    ImageSource? _thumbnail;
+
+    /// <summary>
+    /// Asked for by the first read. The list builds only the rows on screen, so only those read it.
+    /// </summary>
+    public ImageSource? Thumbnail
+    {
+        get
+        {
+            if (!_asked)
+            {
+                _asked = true;
+                thumbnails.Request(Item, Show, () => _asked = false);
+            }
+
+            return _thumbnail;
+        }
+    }
+
+    void Show(byte[]? picture)
+    {
+        if (picture is null) return;
+
+        try
+        {
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.DecodePixelWidth = 80;
+            image.StreamSource = new MemoryStream(picture);
+            image.EndInit();
+            image.Freeze();
+            _thumbnail = image;
+        }
+        catch (Exception)
+        {
+            return; // not a picture; what the decoder throws for that depends on where it gives up
+        }
+
+        Raise(nameof(Thumbnail));
+    }
 
     public MtpItem Item { get; } = item;
     public string Name => Item.Name;
@@ -99,6 +143,21 @@ public sealed class MediaRow(MtpItem item) : Notifier
         get => _selected;
         set => Set(ref _selected, value);
     }
+}
+
+/// <summary>An entry of the month filter; no month means no limit.</summary>
+public sealed record MonthChoice(DateTime? Month)
+{
+    public string Label => Month?.ToString("MMM yyyy") ?? "Any";
+
+    /// <summary>"Any" and every month the list holds, newest first.</summary>
+    public static List<MonthChoice> For(IEnumerable<MediaRow> rows) =>
+    [
+        new(Month: null),
+        .. rows.Select(r => r.Item.Modified).OfType<DateTime>()
+            .Select(d => new DateTime(d.Year, d.Month, 1)).Distinct().OrderDescending()
+            .Select(d => new MonthChoice(d))
+    ];
 }
 
 public sealed class ScriptRow(ScriptInfo info, ScriptRegistry registry) : Notifier

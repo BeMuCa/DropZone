@@ -56,7 +56,9 @@ The tray icon opens a panel in the corner with four tabs.
 - **Receive** — the on/off switch, whether to accept automatically or ask first, an optional
   PIN, and a history with names, size and date. Click an entry to open the files, or to copy
   a message.
-- **iPhone** — Scan, then choose what to import. Split into photos and videos, newest first.
+- **iPhone** — Scan, then choose what to import. Split into photos and videos, newest first,
+  with thumbnails for the rows on screen (fetched when the scan is over). **From / to** limits
+  the list to those months, and with it what **All** ticks.
 - **Scripts** — everything in `Scripts/`, each with a parameter box, Run, Edit and a
   per-script Remote toggle. **Last runs** shows how each run ended and what it printed, and
   stops one that is still going.

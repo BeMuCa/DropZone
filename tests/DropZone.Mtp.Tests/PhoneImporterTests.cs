@@ -20,6 +20,8 @@ sealed class FakePhoneSource(params MtpItem[] items) : IPhoneSource
         }
     }
 
+    public byte[]? Thumbnail(MtpItem item) => null;
+
     public void CopyTo(MtpItem item, string destinationFile, CancellationToken ct = default)
     {
         if (FailOn?.Invoke(item) == true)

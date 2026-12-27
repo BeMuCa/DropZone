@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using DropZone.Core;
+using DropZone.Mtp;
 
 namespace DropZone.App.Tests;
 
@@ -92,7 +93,7 @@ public class PopupWindowSmokeTests
         }
     }
 
-    static T WithWindow<T>(Func<TransferService, PopupWindow, T> check)
+    static T WithWindow<T>(Func<TransferService, PopupWindow, T> check, IPhoneSource? phone = null)
     {
         var root = Directory.CreateTempSubdirectory("dropzone-smoke-").FullName;
 
@@ -100,7 +101,7 @@ public class PopupWindowSmokeTests
         {
             return OnStaThread(() =>
             {
-                var service = new TransferService(TempSettings(root));
+                var service = new TransferService(TempSettings(root), phone);
                 var window = new PopupWindow(service);
                 try { return check(service, window); }
                 finally { window.Close(); }
@@ -148,6 +149,33 @@ public class PopupWindowSmokeTests
         Assert.Equal(Visibility.Visible, before);
         Assert.Equal(Visibility.Collapsed, after);
         Assert.StartsWith("stopped", detail);
+    }
+
+    [Fact]
+    public void Only_the_rows_on_screen_ask_for_a_thumbnail()
+    {
+        var phone = new FakePhone();
+        var (rows, all, limited, ticked) = WithWindow((service, window) =>
+        {
+            window.ShowMedia(Enumerable.Range(0, 500).Select(i =>
+                new MtpItem($"p{i}", $"IMG_{i}.HEIC", 0, new DateTime(2025, 12 - i / 100, 1))));
+            LayOut(window, 2);
+            var built = Find<Image>((DependencyObject)window.Content).Count();
+            for (var i = 0; i < 100 && phone.Asked.Count < built; i++) Thread.Sleep(20);
+            Thread.Sleep(100);
+
+            var before = window.PhotosTab.Header;
+            window.FromMonthBox.SelectedItem = new MonthChoice(new DateTime(2025, 10, 1));
+            window.ToMonthBox.SelectedItem = new MonthChoice(new DateTime(2025, 11, 1));
+            window.SelectAllButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            return (built, before, window.PhotosTab.Header, window.ImportButton.Content);
+        }, phone);
+
+        Assert.InRange(rows, 3, 30);
+        Assert.Equal(rows, phone.Asked.Count);
+        Assert.Equal("Photos (500)", all);
+        Assert.Equal("Photos (200)", limited);
+        Assert.Equal("Import 200 selected", ticked);
     }
 
     [Fact]

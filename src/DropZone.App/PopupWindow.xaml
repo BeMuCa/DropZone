@@ -210,22 +210,49 @@
             </Border>
         </DataTemplate>
         <!-- One media file on the phone -->
+        <!-- Builds only the rows on screen: a library has thousands, and each row asks for its thumbnail. -->
+        <Style x:Key="LazyList" TargetType="ItemsControl">
+            <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+            <Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel"/>
+            <Setter Property="VirtualizingPanel.CacheLength" Value="0"/>
+            <Setter Property="ItemsPanel">
+                <Setter.Value>
+                    <ItemsPanelTemplate>
+                        <VirtualizingStackPanel/>
+                    </ItemsPanelTemplate>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ItemsControl">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" CanContentScroll="True">
+                            <ItemsPresenter/>
+                        </ScrollViewer>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <DataTemplate x:Key="MediaRow">
             <Border Background="{StaticResource SurfaceRow}" CornerRadius="8" Padding="8,6" Margin="0,0,0,4">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <CheckBox Grid.Column="0" IsChecked="{Binding Selected, Mode=TwoWay}"
-                              VerticalAlignment="Center" Margin="0,0,8,0"/>
-                    <StackPanel Grid.Column="1">
+                              VerticalAlignment="Center" Margin="0,0,8,0" Click="MediaTick_Click"/>
+                    <Border Grid.Column="1" Width="40" Height="40" CornerRadius="4" Background="#26282C" Margin="0,0,8,0">
+                        <Image Source="{Binding Thumbnail, Mode=OneWay}" Stretch="Uniform"/>
+                    </Border>
+                    <StackPanel Grid.Column="2" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Name}" Foreground="#F0F2F5" FontSize="12"
                                    TextTrimming="CharacterEllipsis"/>
                         <TextBlock Text="{Binding DateText}" Foreground="#9AA0A6" FontSize="10"/>
                     </StackPanel>
-                    <TextBlock Grid.Column="2" Text="{Binding SizeText}" Foreground="#9AA0A6" FontSize="10"
+                    <TextBlock Grid.Column="3" Text="{Binding SizeText}" Foreground="#9AA0A6" FontSize="10"
                                VerticalAlignment="Center"/>
                 </Grid>
             </Border>
@@ -466,6 +493,15 @@
                                     HorizontalAlignment="Right" Click="Import_Click" IsEnabled="False"/>
                         </Grid>
 
+                        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+                            <TextBlock Text="From" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <ComboBox x:Name="FromMonthBox" Width="100" DisplayMemberPath="Label"
+                                      SelectionChanged="Month_Changed"/>
+                            <TextBlock Text="to" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="8,0,6,0"/>
+                            <ComboBox x:Name="ToMonthBox" Width="100" DisplayMemberPath="Label"
+                                      SelectionChanged="Month_Changed"/>
+                        </StackPanel>
+
                         <TabControl x:Name="MediaTabs" Background="Transparent" BorderThickness="0">
                             <TabControl.Template>
                                 <ControlTemplate TargetType="TabControl">
@@ -478,14 +514,12 @@
                             </TabControl.Template>
 
                             <TabItem x:Name="PhotosTab" Header="Photos">
-                                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                    <ItemsControl x:Name="PhotoList" ItemTemplate="{DynamicResource MediaRow}"/>
-                                </ScrollViewer>
+                                <ItemsControl x:Name="PhotoList" Style="{StaticResource LazyList}"
+                                              ItemTemplate="{DynamicResource MediaRow}"/>
                             </TabItem>
                             <TabItem x:Name="VideosTab" Header="Videos">
-                                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                    <ItemsControl x:Name="VideoList" ItemTemplate="{DynamicResource MediaRow}"/>
-                                </ScrollViewer>
+                                <ItemsControl x:Name="VideoList" Style="{StaticResource LazyList}"
+                                              ItemTemplate="{DynamicResource MediaRow}"/>
                             </TabItem>
                         </TabControl>
                     </DockPanel>
