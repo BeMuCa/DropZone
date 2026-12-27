@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace DropZone.Core;
 
 /// <summary>
-/// How the MCP server reaches the running tray app: one JSON line in, one JSON line out, one
+/// How the MCP server and the command line reach the running tray app: one JSON line in, one JSON line out, one
 /// request per connection. Everything is carried as text because every caller renders text.
 /// </summary>
 public static class DropZoneIpc
@@ -27,4 +27,6 @@ public sealed record IpcRequest(string Command, Dictionary<string, string>? Argu
         Arguments is not null && Arguments.TryGetValue(name, out var value) ? value : null;
 }
 
-public sealed record IpcResponse(bool Ok, string Text);
+/// <param name="Complete">False when the other device took only some of the files.</param>
+/// <param name="PinNeeded">The other device wants a PIN, or another one than it was given.</param>
+public sealed record IpcResponse(bool Ok, string Text, bool Complete = true, bool PinNeeded = false);

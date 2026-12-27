@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using DropZone.Client;
 using DropZone.Core;
 using DropZone.LocalSend;
 using DropZone.Mtp;
@@ -155,34 +156,7 @@ public static class DropZoneTools
         [Description("PIN shown on the receiving device, when it asks for one.")] string? pin = null,
         CancellationToken cancellationToken = default)
     {
-        if (paths.Length == 0) return "No files given.";
-
-        var missing = paths.Where(path => !Path.Exists(path)).ToList();
-        if (missing.Count > 0) return $"Not found: {string.Join(", ", missing)}";
-
-        var answer = await AppBridge.AskAsync(
-            "send_files",
-            new() { ["peer"] = peer, ["paths"] = string.Join("\n", paths), ["pin"] = pin ?? "" },
-            cancellationToken);
-
-        if (answer is not null) return AppBridge.Text(answer);
-
-        var match = await ResolveStandaloneAsync(peer, cancellationToken);
-        if (match.Peer is null) return match.Problem!;
-
-        try
-        {
-            var result = await new LocalSendSender(Self(), Identity).SendAsync(match.Peer, paths, null, cancellationToken, pin);
-            return $"Sent {result} to {match.Peer.Alias} ({match.Peer.Address}).";
-        }
-        catch (SendRejectedException ex)
-        {
-            return $"{match.Peer.Alias} refused the transfer: {ex.Message}";
-        }
-        catch (HttpRequestException ex)
-        {
-            return $"Could not reach {match.Peer.Alias} at {match.Peer.BaseUrl}: {ex.Message}";
-        }
+        return AppBridge.Text(await Client.SendFilesAsync(peer, paths, pin, cancellationToken));
     }
 
     [McpServerTool(Name = "send_text")]
@@ -193,14 +167,7 @@ public static class DropZoneTools
         [Description("PIN shown on the receiving device, when it asks for one.")] string? pin = null,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(text)) return "Nothing to send.";
-
-        var answer = await AppBridge.AskAsync(
-            "send_text", new() { ["peer"] = peer, ["text"] = text, ["pin"] = pin ?? "" }, cancellationToken);
-
-        if (answer is not null) return AppBridge.Text(answer);
-
-        return await SendTextStandaloneAsync(peer, text, cancellationToken, pin);
+        return AppBridge.Text(await Client.SendTextAsync(peer, text, pin, cancellationToken));
     }
 
     [McpServerTool(Name = "set_receiving")]
@@ -320,7 +287,7 @@ public static class DropZoneTools
 
         // Without the app there is no receiver, so the command can be sent but its answer is lost.
         var command = string.IsNullOrWhiteSpace(arguments) ? name : $"{name} {arguments}";
-        var sent = await SendTextStandaloneAsync(peer, command, cancellationToken);
+        var sent = AppBridge.Text(await Client.SendTextAsync(peer, command, null, cancellationToken));
 
         return $"{sent}\nDropZone is not running here, so whatever it replied could not be read.";
     }
@@ -353,48 +320,6 @@ public static class DropZoneTools
         return entries.Count == 0 ? "No history yet." : $"[{string.Join(",", entries)}]";
     }
 
-    static async Task<string> SendTextStandaloneAsync(
-        string peer, string text, CancellationToken cancellationToken, string? pin = null)
-    {
-        var match = await ResolveStandaloneAsync(peer, cancellationToken);
-        if (match.Peer is null) return match.Problem!;
-
-        try
-        {
-            await new LocalSendSender(Self(), Identity).SendTextAsync(match.Peer, text, cancellationToken, pin);
-        }
-        catch (SendRejectedException ex)
-        {
-            return $"{match.Peer.Alias} refused the message: {ex.Message}";
-        }
-        catch (HttpRequestException ex)
-        {
-            return $"Could not reach {match.Peer.Alias} at {match.Peer.BaseUrl}: {ex.Message}";
-        }
-
-        return $"Sent to {match.Peer.Alias}: {text}";
-    }
-
-    static async Task<(Peer? Peer, string? Problem)> ResolveStandaloneAsync(
-        string key, CancellationToken cancellationToken)
-    {
-        var (peers, bindFailure) = await FindPeersAsync(3, cancellationToken);
-
-        try
-        {
-            if (peers.Find(key) is { } match) return (match, null);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return (null, ex.Message);
-        }
-
-        return (null, peers.Count == 0
-            ? "No peers answered, so there is nobody to send to." +
-              (bindFailure is null ? "" : $" The discovery port is taken by another app: {bindFailure}")
-            : $"No peer matched \"{key}\". Visible: {string.Join(", ", peers.Select(p => p.Alias))}");
-    }
-
     static async Task<(IReadOnlyList<Peer> Peers, string? BindFailure)> FindPeersAsync(
         int seconds, CancellationToken cancellationToken)
     {
@@ -419,4 +344,6 @@ public static class DropZoneTools
 
     /// <summary>The tray app's own certificate, so a peer sees one device whichever process sends.</summary>
     static readonly X509Certificate2 Identity = SelfSignedCertificate.LoadOrCreate(Settings.IdentityPath);
+
+    static readonly PeerClient Client = new(() => (Self(), Identity), FindPeersAsync);
 }

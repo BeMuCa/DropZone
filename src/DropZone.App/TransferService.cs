@@ -354,6 +354,9 @@ public sealed class TransferService : IAsyncDisposable
         return peer;
     }
 
+    /// <summary>Who answers at an address, without adding it to the list.</summary>
+    public Task<Peer?> FindPeerAsync(System.Net.IPAddress address, int port) => _probe.FindAsync(address, port);
+
     public async Task<SendResult> SendAsync(
         Peer peer, IReadOnlyList<string> paths, IProgress<SendProgress>? progress,
         CancellationToken cancellationToken = default, string? pin = null)
@@ -376,9 +379,10 @@ public sealed class TransferService : IAsyncDisposable
     }
 
     /// <summary>Sends a plain text message — this is how a script is triggered on another device.</summary>
-    public async Task SendTextAsync(Peer peer, string text, string? pin = null)
+    public async Task SendTextAsync(
+        Peer peer, string text, string? pin = null, CancellationToken cancellationToken = default)
     {
-        await new LocalSendSender(_self, _certificate).SendTextAsync(peer, text, pin: pin);
+        await new LocalSendSender(_self, _certificate).SendTextAsync(peer, text, cancellationToken, pin);
 
         History.Add(new TransferEntry
         {

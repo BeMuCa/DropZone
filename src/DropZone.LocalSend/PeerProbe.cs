@@ -50,6 +50,16 @@ public sealed class PeerProbe(DeviceInfo self, X509Certificate2 identity)
         IPAddress.TryParse(text?.Trim(), out address!) &&
         address.AddressFamily == AddressFamily.InterNetwork && address.ToString() == text!.Trim();
 
+    /// <summary>An address as above with an optional :port.</summary>
+    public static bool TryParseEndpoint(string? text, out IPAddress address, out int port)
+    {
+        var parts = (text ?? "").Split(':');
+        port = LocalSendProtocol.DefaultPort;
+
+        return TryParseAddress(parts[0], out address) &&
+               (parts.Length == 1 || (parts.Length == 2 && int.TryParse(parts[1], out port) && port is > 0 and < 65536));
+    }
+
     /// <summary>
     /// Asks one address over https and, for devices with encryption switched off, over http. This PC
     /// itself and a device without a fingerprint do not count: neither can be sent to.

@@ -6,13 +6,13 @@ using DropZone.LocalSend;
 namespace DropZone.App;
 
 /// <summary>
-/// Lets the MCP server drive this instance instead of standing up a second one. The receiver,
-/// the live peer list and any reply a peer sends back all belong to this process — only one
-/// process can hold port 53317, so a second copy could never see them.
+/// Lets the MCP server and the command line drive this instance instead of standing up a second
+/// one. The receiver, the live peer list and any reply a peer sends back all belong to this
+/// process — only one process can hold port 53317, so a second copy could never see them.
 ///
 /// One request per connection: a JSON line in, a JSON line out.
 /// </summary>
-public sealed class IpcServer(TransferService service) : IDisposable
+public sealed class IpcServer(TransferService service, string pipeName = DropZoneIpc.PipeName) : IDisposable
 {
     readonly CancellationTokenSource _cts = new();
 
@@ -23,7 +23,7 @@ public sealed class IpcServer(TransferService service) : IDisposable
         while (!token.IsCancellationRequested)
         {
             var pipe = new NamedPipeServerStream(
-                DropZoneIpc.PipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
+                pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
                 PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
 
             try
@@ -57,6 +57,8 @@ public sealed class IpcServer(TransferService service) : IDisposable
             if (line is null) return;
 
             IpcResponse response;
+            using var hungUp = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var watching = CancelWhenGoneAsync(reader, hungUp);
 
             try
             {
@@ -64,13 +66,18 @@ public sealed class IpcServer(TransferService service) : IDisposable
 
                 response = request is null
                     ? new IpcResponse(false, "Unreadable request.")
-                    : await ExecuteAsync(request, token);
+                    : await ExecuteAsync(request, hungUp.Token);
             }
             catch (Exception ex)
             {
                 // The caller is an agent on the other end of a pipe: it wants the reason as text,
                 // not a dead connection.
-                response = new IpcResponse(false, ex.Message);
+                response = new IpcResponse(false, ex.Message, PinNeeded: ex is PinRequiredException);
+            }
+            finally
+            {
+                await hungUp.CancelAsync();
+                await watching;
             }
 
             await writer.WriteLineAsync(DropZoneIpc.Write(response));
@@ -87,6 +94,15 @@ public sealed class IpcServer(TransferService service) : IDisposable
         {
             await pipe.DisposeAsync();
         }
+    }
+
+    /// <summary>The caller sends nothing after its request, so whatever ends this read means it is gone, as with Ctrl+C.</summary>
+    static async Task CancelWhenGoneAsync(StreamReader reader, CancellationTokenSource hungUp)
+    {
+        try { await reader.ReadLineAsync(hungUp.Token); }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException) { /* gone, or answered */ }
+
+        await hungUp.CancelAsync();
     }
 
     /// <summary>What a request does, apart from the pipe it arrives on.</summary>
@@ -139,7 +155,7 @@ public sealed class IpcServer(TransferService service) : IDisposable
 
             case "send_files":
             {
-                var peer = Resolve(request.Argument("peer"));
+                var peer = await ResolveAsync(request.Argument("peer"), token);
                 var paths = (request.Argument("paths") ?? "")
                     .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
@@ -148,19 +164,19 @@ public sealed class IpcServer(TransferService service) : IDisposable
                 var missing = paths.Where(p => !Path.Exists(p)).ToList();
                 if (missing.Count > 0) return new IpcResponse(false, $"Not found: {string.Join(", ", missing)}");
 
-                var result = await service.SendAsync(peer, paths, null, pin: request.Argument("pin"));
+                var result = await service.SendAsync(peer, paths, null, token, request.Argument("pin"));
 
-                return new IpcResponse(true, $"Sent {result} to {peer.Alias} ({peer.Address}).");
+                return new IpcResponse(true, $"Sent {result} to {peer.Alias} ({peer.Address}).", result.Complete);
             }
 
             case "send_text":
             {
-                var peer = Resolve(request.Argument("peer"));
+                var peer = await ResolveAsync(request.Argument("peer"), token);
                 var text = request.Argument("text") ?? "";
 
                 if (string.IsNullOrWhiteSpace(text)) return new IpcResponse(false, "Nothing to send.");
 
-                await service.SendTextAsync(peer, text, pin: request.Argument("pin"));
+                await service.SendTextAsync(peer, text, request.Argument("pin"), token);
 
                 return new IpcResponse(true, $"Sent to {peer.Alias}: {text}");
             }
@@ -203,7 +219,7 @@ public sealed class IpcServer(TransferService service) : IDisposable
 
             case "remote_scripts":
             {
-                var peer = Resolve(request.Argument("peer"));
+                var peer = await ResolveAsync(request.Argument("peer"), token);
                 var reply = await service.AskAsync(peer, "help", TimeSpan.FromSeconds(10));
 
                 return new IpcResponse(true, reply ??
@@ -213,7 +229,7 @@ public sealed class IpcServer(TransferService service) : IDisposable
 
             case "run_remote_script":
             {
-                var peer = Resolve(request.Argument("peer"));
+                var peer = await ResolveAsync(request.Argument("peer"), token);
                 var name = request.Argument("name");
                 var arguments = request.Argument("arguments");
 
@@ -238,13 +254,23 @@ public sealed class IpcServer(TransferService service) : IDisposable
             : $"{peers.Count} peer(s):\n" + string.Join("\n", peers.Select(p =>
                 $"{p.Alias,-20} {p.Address}:{p.Port}  {p.Protocol}  {p.ShortFingerprint}"));
 
-    Peer Resolve(string? key)
+    async Task<Peer> ResolveAsync(string? key, CancellationToken token)
     {
         if (string.IsNullOrWhiteSpace(key)) throw new ArgumentException("Which peer?");
 
-        var peers = service.Peers;
+        if (PeerProbe.TryParseEndpoint(key, out var address, out var port))
+            return await service.FindPeerAsync(address, port)
+                   ?? throw new ArgumentException($"No other LocalSend device answers at {address}:{port}.");
 
+        var peers = service.Peers;
         var match = peers.Find(key);
+        if (match is null)
+        {
+            // The command line finds devices with a search of its own, which this list knows nothing about.
+            await service.ScanAsync(thorough: true, token);
+            peers = service.Peers;
+            match = peers.Find(key);
+        }
 
         return match ?? throw new ArgumentException(peers.Count == 0
             ? "No peers are visible — open DropZone or LocalSend on the other device."

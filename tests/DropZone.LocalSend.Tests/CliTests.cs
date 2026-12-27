@@ -1,6 +1,8 @@
+using System.IO.Pipes;
 using System.Net;
 using System.Text.Json;
 using DropZone.Cli;
+using DropZone.Core;
 using DropZone.LocalSend;
 using DropZone.Mtp;
 using Microsoft.AspNetCore.Builder;
@@ -32,6 +34,9 @@ public sealed class CliTests : IAsyncLifetime
     readonly string _root = Directory.CreateTempSubdirectory("dropzone-cli-").FullName;
     readonly StringWriter _output = new(), _error = new();
     readonly List<string> _texts = [];
+
+    /// <summary>Never the real one: a DropZone that runs on this PC would send what the tests send.</summary>
+    readonly string _pipe = $"DropZone.Test.{Guid.NewGuid():N}";
     LocalSendReceiver _receiver = null!;
     Peer _there = null!;
     string? _pin;
@@ -63,7 +68,7 @@ public sealed class CliTests : IAsyncLifetime
 
     Task<int> Run(IPhoneSource phone, params string[] args) =>
         new CliApp(_output, _error, phone, () => (DeviceInfo.Desktop("cli-test", Here), Here),
-            (_, _) => Task.FromResult(((IReadOnlyList<Peer>)[_there], (string?)null))).RunAsync(args);
+            (_, _) => Task.FromResult(((IReadOnlyList<Peer>)[_there], (string?)null)), _pipe).RunAsync(args);
 
     JsonElement Json() => JsonDocument.Parse(_output.ToString()).RootElement;
 
@@ -110,7 +115,7 @@ public sealed class CliTests : IAsyncLifetime
 
         var app = new CliApp(_output, _error, new Phone(), () => (DeviceInfo.Desktop("cli-test", Here), Here),
             (seconds, token) => PeerLookup.DiscoverAsync(
-                DeviceInfo.Desktop("cli-test", Here), Here, seconds, token, () => [IPAddress.Parse("127.0.0.2")], port));
+                DeviceInfo.Desktop("cli-test", Here), Here, seconds, token, () => [IPAddress.Parse("127.0.0.2")], port), _pipe);
 
         Assert.Equal(0, await app.RunAsync(["discover", "--json", "--seconds", "1"]));
         Assert.Equal("Living room", Json()[0].GetProperty("alias").GetString());
@@ -120,6 +125,67 @@ public sealed class CliTests : IAsyncLifetime
         if (protocol == "http") return;
         Assert.Equal(0, await app.RunAsync(["text", "Living room", "found you"]));
         Assert.Equal(["found you"], _texts);
+    }
+
+    /// <summary>Stands in for the running app: takes one request and gives this answer, or closes without one.</summary>
+    async Task<IpcRequest> AppAnswers(IpcResponse? answer)
+    {
+        await using var pipe = new NamedPipeServerStream(
+            _pipe, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        await pipe.WaitForConnectionAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        using var reader = new StreamReader(pipe, leaveOpen: true);
+        var request = DropZoneIpc.Read<IpcRequest>((await reader.ReadLineAsync())!)!;
+        if (answer is not null)
+        {
+            await using var writer = new StreamWriter(pipe, leaveOpen: true) { AutoFlush = true };
+            await writer.WriteLineAsync(DropZoneIpc.Write(answer));
+        }
+
+        return request;
+    }
+
+    [Fact]
+    public async Task A_running_app_does_the_sending()
+    {
+        var file = Path.Combine(_root, "a.txt");
+        File.WriteAllText(file, "a");
+        var app = AppAnswers(new IpcResponse(true, "Sent by the app"));
+
+        Assert.Equal(0, await Run("send", "Living room", Path.GetRelativePath(Environment.CurrentDirectory, file), "--pin", "12"));
+
+        var request = await app;
+        Assert.Equal("send_files", request.Command);
+        Assert.Equal(file, request.Argument("paths")); // the app has another current folder
+        Assert.Equal("Living room", request.Argument("peer"));
+        Assert.Equal("12", request.Argument("pin"));
+        Assert.Contains("Sent by the app", _output.ToString());
+        Assert.False(Directory.Exists(Path.Combine(_root, "in")));
+    }
+
+    [Theory]
+    [InlineData(true, false, "", "Sent 1 of 2")]
+    [InlineData(false, true, "Sent 1 of 2 Pass it with --pin.", "")]
+    public async Task What_the_app_could_not_do_exits_1(bool ok, bool pin, string error, string output)
+    {
+        var app = AppAnswers(new IpcResponse(ok, "Sent 1 of 2", Complete: false, PinNeeded: pin));
+
+        Assert.Equal(1, await Run("text", "Living room", "hi"));
+
+        await app;
+        Assert.Equal(error, _error.ToString().Trim());
+        Assert.Equal(output, _output.ToString().Trim());
+    }
+
+    [Fact]
+    public async Task An_app_that_closes_before_it_answers_does_not_make_it_go_out_twice()
+    {
+        var app = AppAnswers(null);
+
+        Assert.Equal(1, await Run("text", "Living room", "hi"));
+
+        Assert.Equal("send_text", (await app).Command);
+        Assert.Contains("may have carried this out already", _error.ToString());
+        Assert.Empty(_texts);
     }
 
     [Fact]

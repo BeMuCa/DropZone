@@ -287,6 +287,7 @@ UNC path, set an explicit local `ContentRootPath` on any ASP.NET host: the defau
 src/DropZone.Core        settings, scripts, history — shared by the app and the MCP server
 src/DropZone.Mtp         cable import: folder parsing, planning, ledger, MediaDevices source
 src/DropZone.LocalSend   protocol v2: discovery, Kestrel receiver, sender
+src/DropZone.Client      sending through the running app or without it, shared by Cli and Mcp
 src/DropZone.App         WPF tray app (H.NotifyIcon)
 src/DropZone.Cli         command line: cable diagnostics, discovery, sending
 src/DropZone.Mcp         MCP server exposing the above as agent tools
@@ -303,7 +304,8 @@ DropZone.Cli import <folder>   # run a full import
 
 ### Sending from a shell
 
-`DropZone.Cli` also works the network, with or without the tray app running:
+`DropZone.Cli` also works the network. While the tray app runs, `send` and `text` go through it and
+show up in its history; otherwise the command line sends by itself:
 
 ```powershell
 DropZone.Cli discover                            # devices on this network

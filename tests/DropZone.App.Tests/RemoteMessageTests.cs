@@ -3,6 +3,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using DropZone.Client;
 using DropZone.Core;
 using DropZone.LocalSend;
 using Microsoft.AspNetCore.Builder;
@@ -126,6 +127,70 @@ public sealed class RemoteMessageTests : IAsyncLifetime
         Assert.StartsWith("DropZone: script ended: loud, exit code 7", messages[1]);
         Assert.EndsWith("line 3000", messages[1]);
         Assert.InRange(Encoding.UTF8.GetByteCount(messages[1]), 8000, LocalSendProtocol.MaxMessageBytes);
+    }
+
+    /// <summary>The command line or an agent, talking to this service through a pipe of the test's own.</summary>
+    async Task<T> FromAnotherProcess<T>(Func<PeerClient, Task<T>> ask)
+    {
+        var pipe = $"DropZone.Test.{Guid.NewGuid():N}";
+        using var server = new IpcServer(_service, pipe);
+        server.Start();
+        return await ask(new PeerClient(
+            () => throw new InvalidOperationException("sent without the app"),
+            (_, _) => throw new InvalidOperationException("searched without the app"), pipe));
+    }
+
+    [Fact]
+    public async Task What_another_process_sends_goes_through_the_app_into_its_history()
+    {
+        _phone.DownloadFolder = () => Path.Combine(_root, "on-phone");
+        var file = Path.Combine(_root, "a.txt");
+        await File.WriteAllTextAsync(file, "a");
+        var address = $"127.0.0.1:{_phoneInfo.Port}";
+
+        var answers = await FromAnotherProcess(async client => new[]
+        {
+            await client.SendFilesAsync(address, [file], null, default),
+            await client.SendTextAsync(address, "two\nlines", null, default),
+            await client.SendTextAsync("nobody", "hi", null, default)
+        });
+
+        Assert.Equal([true, true, false], answers.Select(a => a.Ok));
+        Assert.Contains("Sent 1 file(s) to phone", answers[0].Text);
+        Assert.Equal(["two\nlines"], _onPhone);
+        var sent = _service.History.Entries.Where(e => e.Direction == TransferDirection.Sent).ToList();
+        Assert.Contains(sent, e => e.Files is [{ FileName: "a.txt" }]);
+        Assert.Contains(sent, e => e.Text == "two\nlines");
+        Assert.Equal(2, sent.Count);
+    }
+
+    [Fact]
+    public async Task A_process_that_is_ended_takes_its_transfer_along()
+    {
+        var file = Path.Combine(_root, "a.txt");
+        await File.WriteAllTextAsync(file, "a");
+        var asked = new TaskCompletionSource();
+        var givenUp = new TaskCompletionSource();
+        _phone.ApproveTransfer = async (_, senderGone) =>
+        {
+            asked.TrySetResult();
+            try { await Task.Delay(Timeout.Infinite, senderGone); }
+            finally { givenUp.TrySetResult(); }
+            return false;
+        };
+
+        await FromAnotherProcess(async client =>
+        {
+            using var stop = new CancellationTokenSource();
+            var sending = client.SendFilesAsync($"127.0.0.1:{_phoneInfo.Port}", [file], null, stop.Token);
+            await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sending);
+            await givenUp.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            return true;
+        });
+
+        Assert.DoesNotContain(_service.History.Entries, e => e.Direction == TransferDirection.Sent);
     }
 
     async Task SendFromPhoneAsync(string name)
