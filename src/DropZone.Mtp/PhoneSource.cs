@@ -238,7 +238,7 @@ public sealed class MediaDevicesPhoneSource : IPhoneSource
 
     public byte[]? Thumbnail(MtpItem item) => WithDevice(device =>
     {
-        if (device is null) return null;
+        if (device is null) throw new InvalidOperationException("iPhone is not connected.");
 
         using var picture = new MemoryStream();
         device.DownloadThumbnail(item.Path, picture);

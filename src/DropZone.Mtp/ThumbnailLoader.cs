@@ -18,7 +18,8 @@ public sealed class ThumbnailLoader(IPhoneSource source, Func<bool> phoneIsBusy)
 
     /// <summary>
     /// Calls back on another thread: <paramref name="loaded"/> with the picture, or null when the phone
-    /// has none; <paramref name="dropped"/> when newer requests pushed this one out.
+    /// has none; <paramref name="dropped"/> when it is worth asking again: newer requests pushed this one
+    /// out, or the phone was locked or gone.
     /// </summary>
     public void Request(MtpItem item, Action<byte[]?> loaded, Action dropped)
     {
@@ -67,14 +68,15 @@ public sealed class ThumbnailLoader(IPhoneSource source, Func<bool> phoneIsBusy)
                 _waiting.RemoveLast();
             }
 
-            byte[]? picture = null;
+            byte[]? picture;
             try
             {
                 picture = source.Thumbnail(next.Item);
             }
             catch (Exception)
             {
-                // Unplugged, locked, or a file without a thumbnail: the row simply stays plain.
+                next.Dropped();
+                continue;
             }
 
             next.Loaded(picture);

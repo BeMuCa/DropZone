@@ -34,12 +34,12 @@ public class ThumbnailLoaderTests
     }
 
     [Fact]
-    public async Task One_at_a_time_latest_first_and_a_failure_does_not_end_it()
+    public async Task One_at_a_time_latest_first_and_a_failure_may_ask_again()
     {
         var phone = new SlowPhone();
         var loader = new ThumbnailLoader(phone, () => false);
         var results = new ConcurrentDictionary<string, bool>();
-        void Ask(string name) => loader.Request(Item(name), p => results[name] = p is not null, () => { });
+        void Ask(string name) => loader.Request(Item(name), _ => results[name] = true, () => results[name] = false);
 
         Ask("first");
         await Until(() => phone.Fetched.Count == 1);
