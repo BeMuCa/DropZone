@@ -35,7 +35,7 @@ public sealed class PeerProbe(DeviceInfo self, X509Certificate2 identity)
             var info = await response.Content.ReadFromJsonAsync<DeviceInfo>(LocalSendJson.Options, cancellationToken);
             return info is null ? null : new Peer(info.Alias, proven ?? info.Fingerprint, address, port, protocol);
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or NotSupportedException ||
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or NotSupportedException or InvalidOperationException ||
                                    ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             return null;

@@ -1,6 +1,8 @@
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using DropZone.LocalSend;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 
 namespace DropZone.LocalSend.Tests;
 
@@ -75,6 +77,23 @@ public class PeerProbeTests
 
         discovery.Observe(claim, chosen: true);
         Assert.Equal(claim, discovery.Peers.Single());
+    }
+
+    [Fact]
+    public async Task An_answer_nobody_can_read_is_no_device()
+    {
+        var self = SelfSignedCertificate.Create("self");
+        await using var odd = WebApplication.CreateSlimBuilder().Build();
+        odd.Urls.Add("http://127.0.0.1:0");
+        odd.MapPost(LocalSendProtocol.RegisterPath, async context =>
+        {
+            context.Response.Headers.ContentType = "application/json; charset=nonsense";
+            await context.Response.Body.WriteAsync("{}"u8.ToArray());
+        });
+        await odd.StartAsync();
+
+        Assert.Null(await new PeerProbe(Info(self, "self"), self).AskAsync(
+            IPAddress.Loopback, new Uri(odd.Urls.Single()).Port, "http"));
     }
 
     static int FreePort()
