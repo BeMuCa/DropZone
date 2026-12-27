@@ -19,7 +19,7 @@ public sealed class AutoImporter(IPhoneSource source, Settings settings, PhoneGa
 
     readonly CancellationTokenSource _closing = new();
     CancellationTokenSource? _import;
-    bool _doneForThisAttach;
+    bool _photosDone, _videosDone;
     int _absences;
 
     /// <summary>What it is doing, or null when it is not importing. Raised on any thread.</summary>
@@ -52,12 +52,13 @@ public sealed class AutoImporter(IPhoneSource source, Settings settings, PhoneGa
 
     public async Task CheckAsync()
     {
-        if (!settings.AutoImportPhotos && !settings.AutoImportVideos)
-        {
-            // Switching it on counts as an attach for a phone that is already there.
-            _doneForThisAttach = false;
-            return;
-        }
+        // Read once: the person may change them while the phone is asked.
+        var (photos, videos) = (settings.AutoImportPhotos, settings.AutoImportVideos);
+
+        // A switch that was off counts as an attach for a phone that is already there.
+        _photosDone &= photos;
+        _videosDone &= videos;
+        if (!photos && !videos) return;
 
         if (gate.IsBusy) return;
 
@@ -67,65 +68,84 @@ public sealed class AutoImporter(IPhoneSource source, Settings settings, PhoneGa
 
         if (!status.Connected)
         {
-            if (++_absences >= AbsencesUntilGone) _doneForThisAttach = false;
+            if (++_absences >= AbsencesUntilGone) _photosDone = _videosDone = false;
             return;
         }
 
         _absences = 0;
-        if (!status.Unlocked || _doneForThisAttach) return;
+        photos &= !_photosDone;
+        videos &= !_videosDone;
+        if (!status.Unlocked || (!photos && !videos)) return;
 
-        string result;
+        MediaKind? kind = photos && videos ? null : photos ? MediaKind.Photo : MediaKind.Video;
+        string? result;
         using (var lease = gate.TryEnter())
         {
             if (lease is null) return; // somebody was quicker; the next look tries again
 
-            _doneForThisAttach = true;
-            result = await ImportAsync(status.Describe());
+            (result, var complete) = await ImportAsync(status.Describe(), kind);
+            _photosDone |= photos && complete;
+            _videosDone |= videos && complete;
         }
 
         // Only now: whoever hears that it is over may want the phone next.
         Progress?.Invoke(null);
-        if (!_closing.IsCancellationRequested) Finished?.Invoke(result);
+        if (result is not null && !_closing.IsCancellationRequested) Finished?.Invoke(result);
     }
 
-    async Task<string> ImportAsync(string phone)
+    /// <summary>
+    /// Not complete when the phone was locked or unplugged on the way: the import goes on once it is
+    /// back, and there is only something to tell if files were copied.
+    /// </summary>
+    async Task<(string? Result, bool Complete)> ImportAsync(string phone, MediaKind? kind)
     {
-        var kind = (settings.AutoImportPhotos, settings.AutoImportVideos) switch
-        {
-            (true, false) => MediaKind.Photo,
-            (false, true) => MediaKind.Video,
-            _ => (MediaKind?)null
-        };
-
         using var import = _import = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
         try
         {
             Progress?.Invoke($"Looking for new files on {phone}");
 
+            var sawFolders = false;
             var items = await Task.Run(() => source.EnumerateNewest(
                 new MediaFilter(kind),
-                progress: new Relay<ScanProgress>(p => Progress?.Invoke($"Automatic import: {p.Stage}")),
+                progress: new Relay<ScanProgress>(p =>
+                {
+                    sawFolders |= p.FoldersTotal > 0;
+                    Progress?.Invoke($"Automatic import: {p.Stage}");
+                }),
                 cancellationToken: import.Token), import.Token);
+
+            // A phone that locks during the walk does not fail it, the rest is just missing.
+            var walkedAll = sawFolders && IsReady();
 
             var done = await new PhoneImporter(source, new FileImportLedger(settings.LedgerPath)).ImportAsync(
                 items, settings.PhotoFolder,
                 new Relay<ImportProgress>(p => Progress?.Invoke($"Automatic import: {p.Stage} ({p.Done}/{p.Total})")),
                 import.Token);
 
-            return Describe(phone, done);
+            if (walkedAll && (done.Failed == 0 || IsReady())) return (Describe(phone, done), true);
+
+            return (done.Copied == 0
+                ? null
+                : $"{phone}: {done.Copied} new file(s) imported so far, goes on when the phone is unlocked", false);
         }
         catch (OperationCanceledException)
         {
-            return $"{phone}: import stopped";
+            return ($"{phone}: import stopped", true);
         }
         catch (Exception ex)
         {
-            return $"{phone}: import failed - {ex.Message}";
+            return IsReady() ? ($"{phone}: import failed - {ex.Message}", true) : (null, false);
         }
         finally
         {
             _import = null;
         }
+    }
+
+    bool IsReady()
+    {
+        try { return source.Status() is { Connected: true, Unlocked: true }; }
+        catch (Exception) { return false; }
     }
 
     static string Describe(string phone, ImportResult done) =>

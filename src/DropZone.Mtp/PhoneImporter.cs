@@ -71,6 +71,8 @@ public sealed class PhoneImporter(IPhoneSource source, IImportLedger ledger)
                         errors.Add($"{entry.Item.Name}: {ex.Message}");
                     }
 
+                    if (copied > 0 && copied % 50 == 0) SaveSoFar();
+
                     progress?.Report(new ImportProgress(
                         $"Copying {entry.Item.Name}", copied + failed, plan.ToCopy.Count, bytes, plan.TotalBytes));
                 }
@@ -83,6 +85,13 @@ public sealed class PhoneImporter(IPhoneSource source, IImportLedger ledger)
 
             return new ImportResult(copied, plan.Skipped.Count, failed, bytes, errors);
         }, cancellationToken);
+    }
+
+    /// <summary>Quitting ends the process in the middle of a copy; what is saved is not copied again.</summary>
+    void SaveSoFar()
+    {
+        try { ledger.Save(); }
+        catch (IOException) { /* another import is saving; the next time will do */ }
     }
 
     /// <summary>
@@ -160,6 +169,8 @@ public sealed class FileImportLedger : IImportLedger
     public void Save()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        // The MCP server and the tray app may import into the same ledger.
+        if (File.Exists(_path)) _seen.UnionWith(File.ReadAllLines(_path));
         File.WriteAllLines(_path, _seen);
     }
 }

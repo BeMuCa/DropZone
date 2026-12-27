@@ -22,6 +22,8 @@ sealed class FakePhone : IPhoneSource
             cancellationToken.ThrowIfCancellationRequested();
             onItem(item);
         }
+
+        if (Now.Connected) progress?.Report(new ScanProgress("done", 1, 1, Library.Count));
     }
 
     public void CopyTo(MtpItem item, string destinationFile, CancellationToken cancellationToken = default)

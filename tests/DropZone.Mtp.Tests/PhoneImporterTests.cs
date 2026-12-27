@@ -188,6 +188,19 @@ public sealed class FileImportLedgerTests : IDisposable
     }
 
     [Fact]
+    public void Two_programs_do_not_forget_what_the_other_imported()
+    {
+        var path = Path.Combine(_dir, "ledger.txt");
+        var (tray, agent) = (new FileImportLedger(path), new FileImportLedger(path));
+        tray.MarkImported("a");
+        agent.MarkImported("b");
+        agent.Save();
+        tray.Save();
+
+        Assert.Equal(["a", "b"], new FileImportLedger(path).AlreadyImported().Order());
+    }
+
+    [Fact]
     public void Starts_empty_when_no_file_exists()
     {
         Assert.Empty(new FileImportLedger(Path.Combine(_dir, "missing.txt")).AlreadyImported());

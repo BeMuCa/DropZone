@@ -104,6 +104,43 @@ public sealed class AutoImporterTests : IDisposable
         Assert.False(_importer.IsImporting);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_phone_that_locks_or_drops_out_during_the_walk_is_taken_up_again(bool locks)
+    {
+        _phone.OnScan = () => _phone.Now = locks ? Locked : PhoneStatus.Absent;
+        _phone.Library.RemoveAll(i => i.Name != "a.HEIC");
+        if (!locks) _phone.Library.Clear();
+        await Look(Ready);
+
+        _phone.OnScan = null;
+        _phone.Library.Clear();
+        _phone.Library.AddRange([Item("a.HEIC"), Item("c.JPG")]);
+        await Look(Ready, Ready);
+
+        Assert.Equal(["a.HEIC", "c.JPG"], _phone.Copied);
+        Assert.Equal(locks ? 2 : 1, _results.Count);
+        if (locks) Assert.Contains("goes on when", _results.First());
+    }
+
+    [Fact]
+    public async Task Switches_changed_while_the_phone_is_there_count_at_the_next_look()
+    {
+        await Look(Ready);
+        _settings.AutoImportVideos = true;
+        await Look(Ready, Ready);
+        Assert.Equal(["a.HEIC", "c.JPG", "b.MOV"], _phone.Copied);
+
+        _settings.AutoImportPhotos = false;
+        await Look(Ready);
+        _settings.AutoImportPhotos = true;
+        _phone.Library.AddRange([Item("d.JPG"), Item("e.MOV")]);
+        await Look(Ready);
+        Assert.Equal("d.JPG", _phone.Copied.Last());
+        Assert.Equal(3, _results.Count);
+    }
+
     [Fact]
     public async Task Can_be_stopped()
     {
