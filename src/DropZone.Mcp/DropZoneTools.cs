@@ -372,9 +372,7 @@ public static class DropZoneTools
     {
         var (peers, bindFailure) = await FindPeersAsync(3, cancellationToken);
 
-        var match = peers.FirstOrDefault(candidate =>
-            candidate.Alias.Equals(key, StringComparison.OrdinalIgnoreCase) ||
-            candidate.Fingerprint.StartsWith(key, StringComparison.OrdinalIgnoreCase));
+        var match = peers.Find(key);
 
         if (match is not null) return (match, null);
 
@@ -387,12 +385,8 @@ public static class DropZoneTools
     static async Task<(IReadOnlyList<Peer> Peers, string? BindFailure)> FindPeersAsync(
         int seconds, CancellationToken cancellationToken)
     {
-        using var discovery = new PeerDiscovery(Self(), new PeerProbe(Self(), Identity));
-        discovery.Start();
-        await discovery.AnnounceAsync();
-        await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(seconds, 1, 30)), cancellationToken);
-
-        return (discovery.Peers.UnionBy(AddedByAddress.Values, peer => peer.Fingerprint).ToList(), discovery.BindFailure);
+        var (peers, bindFailure) = await PeerLookup.DiscoverAsync(Self(), Identity, seconds, cancellationToken);
+        return (peers.UnionBy(AddedByAddress.Values, peer => peer.Fingerprint).ToList(), bindFailure);
     }
 
     static string Describe(IReadOnlyList<Peer> peers) =>
@@ -402,16 +396,7 @@ public static class DropZoneTools
     /// <summary>Devices added by address while the app is closed; discovery alone would not find them again.</summary>
     static readonly ConcurrentDictionary<string, Peer> AddedByAddress = new();
 
-    static DeviceInfo Self() => new()
-    {
-        Alias = Config.Alias,
-        DeviceModel = "Windows",
-        DeviceType = "desktop",
-        Fingerprint = SelfSignedCertificate.FingerprintOf(Identity),
-        Port = LocalSendProtocol.DefaultPort,
-        Protocol = "https",
-        Download = false
-    };
+    static DeviceInfo Self() => DeviceInfo.Desktop(Config.Alias, Identity);
 
     static ScriptRegistry Scripts() =>
         new(Config.ScriptsFolder, Config.ScriptConfigPath, Config.Interpreters);

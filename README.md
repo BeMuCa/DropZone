@@ -247,7 +247,7 @@ src/DropZone.Core        settings, scripts, history — shared by the app and th
 src/DropZone.Mtp         cable import: folder parsing, planning, ledger, MediaDevices source
 src/DropZone.LocalSend   protocol v2: discovery, Kestrel receiver, sender
 src/DropZone.App         WPF tray app (H.NotifyIcon)
-src/DropZone.Cli         diagnostics for the cable path
+src/DropZone.Cli         command line: cable diagnostics, discovery, sending
 src/DropZone.Mcp         MCP server exposing the above as agent tools
 tests/                   xunit
 ```
@@ -259,6 +259,20 @@ DropZone.Cli status            # is a phone connected and unlocked?
 DropZone.Cli scan              # list media the phone exposes
 DropZone.Cli import <folder>   # run a full import
 ```
+
+### Sending from a shell
+
+`DropZone.Cli` also works the network, with or without the tray app running:
+
+```powershell
+DropZone.Cli discover                            # devices on this network
+DropZone.Cli send "Living room" C:\a.pdf C:\Album # files and whole folders
+DropZone.Cli text 192.168.1.20 "Timer 5"         # by alias, fingerprint or address
+```
+
+`--pin <pin>` answers a device that asks for one, `--seconds <n>` listens longer, and `--json`
+makes `status`, `scan` and `discover` print one JSON document on stdout. Exit codes: 0 done,
+1 failed or nothing found, 2 wrong usage.
 
 ## Networking notes
 

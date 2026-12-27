@@ -244,9 +244,7 @@ public sealed class IpcServer(TransferService service) : IDisposable
 
         var peers = service.Peers;
 
-        var match = peers.FirstOrDefault(p =>
-            p.Alias.Equals(key, StringComparison.OrdinalIgnoreCase) ||
-            p.Fingerprint.StartsWith(key, StringComparison.OrdinalIgnoreCase));
+        var match = peers.Find(key);
 
         return match ?? throw new ArgumentException(peers.Count == 0
             ? "No peers are visible — open DropZone or LocalSend on the other device."

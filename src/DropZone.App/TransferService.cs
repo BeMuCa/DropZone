@@ -56,16 +56,7 @@ public sealed class TransferService : IAsyncDisposable
 
         _certificate = SelfSignedCertificate.LoadOrCreate(Settings.IdentityPath);
 
-        _self = new DeviceInfo
-        {
-            Alias = settings.Alias,
-            DeviceModel = "Windows",
-            DeviceType = "desktop",
-            Fingerprint = SelfSignedCertificate.FingerprintOf(_certificate),
-            Port = LocalSendProtocol.DefaultPort,
-            Protocol = "https",
-            Download = false
-        };
+        _self = DeviceInfo.Desktop(settings.Alias, _certificate);
 
         _probe = new PeerProbe(_self, _certificate);
     }

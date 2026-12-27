@@ -1,0 +1,178 @@
+using System.Net;
+using System.Text.Json;
+using DropZone.Cli;
+using DropZone.LocalSend;
+using DropZone.Mtp;
+
+namespace DropZone.LocalSend.Tests;
+
+public sealed class CliTests : IAsyncLifetime
+{
+    sealed class Phone(params MtpItem[] items) : IPhoneSource
+    {
+        public PhoneStatus Status() => items.Length > 0 ? new(true, true, "Phone \"1\"") : PhoneStatus.Absent;
+
+        public void Scan(Action<MtpItem> onItem, IProgress<ScanProgress>? progress, CancellationToken ct)
+        {
+            progress?.Report(new ScanProgress("Scanning", 0, 1, 0));
+            foreach (var item in items) onItem(item);
+        }
+
+        public void CopyTo(MtpItem item, string destinationFile, CancellationToken ct = default) { }
+        public byte[]? Thumbnail(MtpItem item) => null;
+    }
+
+    readonly string _root = Directory.CreateTempSubdirectory("dropzone-cli-").FullName;
+    readonly StringWriter _output = new(), _error = new();
+    readonly List<string> _texts = [];
+    LocalSendReceiver _receiver = null!;
+    Peer _there = null!;
+    string? _pin;
+
+    public async Task InitializeAsync()
+    {
+        using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+
+        var identity = SelfSignedCertificate.Create("there");
+        var info = DeviceInfo.Desktop("Living room", identity);
+        _there = new Peer(info.Alias, info.Fingerprint, IPAddress.Loopback, port, "https");
+        _receiver = new LocalSendReceiver(info, identity) { DownloadFolder = () => Path.Combine(_root, "in"), Pin = () => _pin };
+        _receiver.TextReceived += t => _texts.Add(t.Text);
+        await _receiver.StartAsync(port);
+    }
+
+    public async Task DisposeAsync()
+    {
+        await _receiver.DisposeAsync();
+        try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
+    }
+
+    static readonly System.Security.Cryptography.X509Certificates.X509Certificate2 Here = SelfSignedCertificate.Create("here");
+
+    Task<int> Run(params string[] args) => Run(new Phone(), args);
+
+    Task<int> Run(IPhoneSource phone, params string[] args) =>
+        new CliApp(_output, _error, phone, () => (DeviceInfo.Desktop("cli-test", Here), Here),
+            (_, _) => Task.FromResult(((IReadOnlyList<Peer>)[_there], (string?)null))).RunAsync(args);
+
+    JsonElement Json() => JsonDocument.Parse(_output.ToString()).RootElement;
+
+    [Theory]
+    [InlineData("alias")]
+    [InlineData("fingerprint")]
+    [InlineData("address")]
+    public async Task Sends_files_folders_and_text_to_a_peer_named_in_any_way(string way)
+    {
+        var peer = way switch
+        {
+            "alias" => "living ROOM", "fingerprint" => _there.Fingerprint[..10], _ => $"127.0.0.1:{_there.Port}"
+        };
+        Directory.CreateDirectory(Path.Combine(_root, "Album"));
+        File.WriteAllText(Path.Combine(_root, "Album", "b.txt"), "b");
+        File.WriteAllText(Path.Combine(_root, "a b.txt"), "a");
+
+        Assert.Equal(0, await Run("send", peer, Path.Combine(_root, "a b.txt"), Path.Combine(_root, "Album")));
+        Assert.Equal(0, await Run("text", peer, "--", "--hello"));
+
+        Assert.Equal(["a b.txt", "b.txt"],
+            Directory.GetFiles(Path.Combine(_root, "in"), "*", SearchOption.AllDirectories).Select(Path.GetFileName).Order());
+        Assert.Equal(["--hello"], _texts);
+        Assert.Contains("Sent 2 file(s) to Living room", _output.ToString());
+        Assert.Equal("", _error.ToString());
+    }
+
+    [Fact]
+    public async Task A_pin_is_asked_for_and_taken()
+    {
+        _pin = "1234";
+
+        Assert.Equal(1, await Run("text", "Living room", "hi"));
+        Assert.Contains("--pin", _error.ToString());
+        Assert.Equal(0, await Run("text", "Living room", "hi", "--pin", "1234"));
+        Assert.Single(_texts);
+    }
+
+    [Fact]
+    public async Task Json_is_all_there_is_on_stdout()
+    {
+        var phone = new Phone(
+            new MtpItem(@"\x\ä.HEIC", "ä.HEIC", 0, new DateTime(2025, 8, 1)), new MtpItem(@"\x\b.MOV", "b.MOV", 7, null));
+
+        Assert.Equal(0, await Run(phone, "scan", "--json"));
+        Assert.Equal("ä.HEIC", Json()[0].GetProperty("name").GetString());
+        Assert.Equal("2025-08", Json()[0].GetProperty("month").GetString());
+        Assert.False(Json()[0].TryGetProperty("size", out _));
+        Assert.Equal("video", Json()[1].GetProperty("kind").GetString());
+
+        _output.GetStringBuilder().Clear();
+        Assert.Equal(0, await Run(phone, "--json", "status"));
+        Assert.True(Json().GetProperty("unlocked").GetBoolean());
+
+        _output.GetStringBuilder().Clear();
+        Assert.Equal(0, await Run("discover", "--json", "--seconds", "1"));
+        Assert.Equal(_there.Port, Json()[0].GetProperty("port").GetInt32());
+        Assert.Equal(_there.Fingerprint, Json()[0].GetProperty("fingerprint").GetString());
+    }
+
+    [Fact]
+    public async Task Nothing_found_is_still_json_and_exits_1()
+    {
+        Assert.Equal(1, await Run("scan", "--json"));
+        Assert.Equal(0, Json().GetArrayLength());
+
+        _output.GetStringBuilder().Clear();
+        Assert.Equal(1, await Run("status", "--json"));
+        Assert.False(Json().GetProperty("connected").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("nonsense")]
+    [InlineData("send")]
+    [InlineData("send", "someone")]
+    [InlineData("text", "someone")]
+    [InlineData("text", "someone", "two", "words")]
+    [InlineData("text", "someone", " ")]
+    [InlineData("scan", "extra")]
+    [InlineData("discover", "--seconds", "0")]
+    [InlineData("discover", "--seconds")]
+    [InlineData("text", "someone", "hi", "--pin")]
+    [InlineData("send", "someone", "x", "--json")]
+    [InlineData("scan", "--pin", "1")]
+    [InlineData("scan", "--jsn")]
+    [InlineData("import", "folder", "many")]
+    public async Task Wrong_usage_is_explained_and_exits_2(params string[] args)
+    {
+        Assert.Equal(2, await Run(args));
+        Assert.Contains("usage:", _error.ToString());
+        Assert.Equal("", _output.ToString());
+    }
+
+    [Theory]
+    [InlineData("Kitchen", "Visible: Living room")]
+    [InlineData("127.0.0.1:1", "No other LocalSend device answers")]
+    public async Task An_unknown_peer_exits_1(string peer, string expected)
+    {
+        Assert.Equal(1, await Run("text", peer, "hi"));
+        Assert.Contains(expected, _error.ToString());
+    }
+
+    [Fact]
+    public async Task A_missing_file_exits_1_and_sends_nothing()
+    {
+        Assert.Equal(1, await Run("send", "Living room", Path.Combine(_root, "none.txt")));
+        Assert.Contains("Not found", _error.ToString());
+        Assert.False(Directory.Exists(Path.Combine(_root, "in")));
+    }
+
+    [Fact]
+    public void A_blank_name_or_a_nameless_device_matches_nobody()
+    {
+        var nameless = _there with { Alias = null! };
+
+        Assert.Null(new[] { _there }.Find(" "));
+        Assert.Equal(_there, new[] { nameless, _there }.Find("Living room"));
+    }
+}

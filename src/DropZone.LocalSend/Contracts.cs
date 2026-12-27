@@ -1,3 +1,4 @@
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -41,6 +42,18 @@ public sealed class DeviceInfo
 
     /// <summary>Only present on multicast announcements; omitted from register bodies.</summary>
     public bool? Announce { get; set; }
+
+    /// <summary>This PC, as every process of ours introduces it.</summary>
+    public static DeviceInfo Desktop(string alias, X509Certificate2 identity) => new()
+    {
+        Alias = alias,
+        DeviceModel = "Windows",
+        DeviceType = "desktop",
+        Fingerprint = SelfSignedCertificate.FingerprintOf(identity),
+        Port = LocalSendProtocol.DefaultPort,
+        Protocol = "https",
+        Download = false
+    };
 }
 
 public sealed class FileDto
