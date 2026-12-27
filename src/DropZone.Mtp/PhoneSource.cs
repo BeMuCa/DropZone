@@ -179,7 +179,7 @@ public sealed class MediaDevicesPhoneSource : IPhoneSource
             foreach (var folder in folders)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                progress?.Report(new ScanProgress($"Scanning {folder.Name}", done, folders.Count, found));
+                progress?.Report(new ScanProgress($"Scanning {folder.Name}", done, folders.Count, found, unread));
 
                 IEnumerable<string> files;
                 try
@@ -210,7 +210,7 @@ public sealed class MediaDevicesPhoneSource : IPhoneSource
                 }
 
                 done++;
-                progress?.Report(new ScanProgress($"Scanning {folder.Name}", done, folders.Count, found));
+                progress?.Report(new ScanProgress($"Scanning {folder.Name}", done, folders.Count, found, unread));
             }
 
             progress?.Report(new ScanProgress($"{found} files", folders.Count, folders.Count, found, unread));

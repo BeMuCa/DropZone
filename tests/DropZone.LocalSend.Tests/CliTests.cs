@@ -206,17 +206,21 @@ public sealed class CliTests : IAsyncLifetime
 
         taken = [];
         Assert.Equal(1, await Run("send", "Picky", Path.Combine(_root, "a.txt")));
-        Assert.Contains("took none of the files", _error.ToString());
+        Assert.Contains("took nothing of it", _error.ToString());
+        Assert.Equal(1, await Run("text", "Picky", new string('x', LocalSendProtocol.MaxMessageBytes + 1)));
+        Assert.DoesNotContain("Sent to", _output.ToString());
     }
 
     [Fact]
-    public void A_name_that_fits_several_devices_is_refused_and_an_alias_goes_first()
+    public void A_name_that_fits_several_devices_is_refused_unless_it_is_a_whole_fingerprint()
     {
         Peer Named(string alias, string print) => _there with { Alias = alias, Fingerprint = print };
-        Peer[] peers = [Named("x", "ada1"), Named("Ada", "b1"), Named("iPhone", "c1"), Named("iPhone", "c2")];
+        Peer[] peers = [Named("ada1", "b1"), Named("x", "ada1"), Named("y", "ada2"), Named("iPhone", "c1"), Named("iPhone", "c2")];
 
-        Assert.Equal("b1", peers.Find("ada")!.Fingerprint);
+        Assert.Equal("x", peers.Find("ada1")!.Alias);
         Assert.Equal("c2", peers.Find("c2")!.Fingerprint);
+        Assert.Equal("y", peers.Find("Y")!.Alias);
+        Assert.Throws<InvalidOperationException>(() => new[] { Named("ada1", "b1"), Named("x", "ada12") }.Find("ada1"));
         Assert.Throws<InvalidOperationException>(() => peers.Find("iphone"));
         Assert.Throws<InvalidOperationException>(() => peers.Find("c"));
     }

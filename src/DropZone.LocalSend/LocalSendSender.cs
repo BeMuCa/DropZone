@@ -78,7 +78,7 @@ public sealed class LocalSendSender(DeviceInfo self, X509Certificate2 identity)
         return new SendResult(taken, outgoing.Count);
     }
 
-    static SendRejectedException NothingTaken() => new("The other device took none of the files.");
+    static SendRejectedException NothingTaken() => new("The other device took nothing of it.");
 
     /// <summary>
     /// Sends text the way LocalSend does: the text itself travels as the file's preview, which the
@@ -103,13 +103,27 @@ public sealed class LocalSendSender(DeviceInfo self, X509Certificate2 identity)
 
         using var http = PeerHttp.Create(identity, peer.Fingerprint, Timeout.InfiniteTimeSpan);
 
-        // A null session means the receiver took the message straight from the preview.
+        // No session means the receiver took the message straight from the preview, if there was one.
         var session = await PrepareAsync(http, peer, files, pin, cancellationToken);
-        if (session is null || !session.Files.TryGetValue("0", out var token)) return;
+        if (session is null)
+        {
+            if (files["0"].Preview is null) throw NothingTaken();
+            return;
+        }
 
-        using var content = new ByteArrayContent(bytes);
-        using var upload = await http.PostAsync(UploadUrl(peer, session.SessionId, "0", token), content, cancellationToken);
-        upload.EnsureSuccessStatusCode();
+        try
+        {
+            if (!session.Files.TryGetValue("0", out var token)) throw NothingTaken();
+
+            using var content = new ByteArrayContent(bytes);
+            using var upload = await http.PostAsync(UploadUrl(peer, session.SessionId, "0", token), content, cancellationToken);
+            upload.EnsureSuccessStatusCode();
+        }
+        catch (Exception)
+        {
+            await CancelAsync(http, peer, session.SessionId);
+            throw;
+        }
     }
 
     public static IReadOnlyList<(string Path, string Name)> Expand(IReadOnlyList<string> paths)
