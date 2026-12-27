@@ -182,6 +182,7 @@ public sealed class CliApp(
         output.WriteLine($"importing into {destination}{(limit > 0 ? $" (newest {limit})" : "")}");
 
         var ledger = new FileImportLedger(Path.Combine(destination, ".dropzone-ledger.txt"));
+        ledger.Open().Dispose(); // before the walk, which takes minutes; the import itself asks again
         var walk = new Walk(error);
         var picked = phone.EnumerateNewest(new MediaFilter(), limit, walk, cancellationToken);
         output.WriteLine($"  selected {picked.Count} file(s)");

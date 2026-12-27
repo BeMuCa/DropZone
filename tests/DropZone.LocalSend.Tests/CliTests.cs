@@ -217,6 +217,17 @@ public sealed class CliTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_import_into_a_folder_another_one_fills_exits_1_and_says_so()
+    {
+        var photo = new MtpItem(@"\x\a.HEIC", "a.HEIC", 0, new DateTime(2025, 8, 1));
+
+        using (new FileImportLedger(Path.Combine(_root, "photos", ".dropzone-ledger.txt")).Open())
+            Assert.Equal(1, await Run(new Phone(photo), "import", Path.Combine(_root, "photos")));
+        Assert.Contains("Another import is running", _error.ToString());
+        Assert.DoesNotContain("Scanning", _error.ToString());
+    }
+
+    [Fact]
     public async Task What_the_other_device_did_not_take_is_not_counted()
     {
         File.WriteAllText(Path.Combine(_root, "a.txt"), "a");

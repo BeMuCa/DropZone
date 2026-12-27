@@ -237,7 +237,8 @@ script it writes appears in the Scripts tab.
 script on a peer that you already ticked — but it cannot tick one, and it cannot touch the
 master switch. Both remain UI-only, deliberately.
 
-Imports share the tray app's ledger, so a file taken by one is not taken again by the other.
+Imports share the tray app's ledger, so a file taken by one is not taken again by the other. While
+one of them imports, the other is told so and refuses; **Import by itself** waits for its turn.
 Scanning the phone from the app and from an agent at the same time is not supported.
 
 ## Why the cable is one-way

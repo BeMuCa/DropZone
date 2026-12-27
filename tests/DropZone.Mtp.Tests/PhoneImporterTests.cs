@@ -38,6 +38,7 @@ sealed class FakeLedger : IImportLedger
     public HashSet<string> Seen { get; } = new(StringComparer.OrdinalIgnoreCase);
     public int SaveCount { get; private set; }
 
+    public IDisposable Open() => new MemoryStream();
     public IReadOnlyCollection<string> AlreadyImported() => Seen;
     public void MarkImported(string mtpPath) => Seen.Add(mtpPath);
     public void Save() => SaveCount++;
@@ -198,6 +199,29 @@ public sealed class FileImportLedgerTests : IDisposable
         tray.Save();
 
         Assert.Equal(["a", "b"], new FileImportLedger(path).AlreadyImported().Order());
+    }
+
+    [Fact]
+    public async Task A_second_import_is_refused_while_one_runs_and_then_skips_what_that_took()
+    {
+        var path = Path.Combine(_dir, "ledger.txt");
+        var photo = new MtpItem(@"\x\a.JPG", "a.JPG", 10, new DateTime(2025, 8, 16));
+        using var copying = new ManualResetEventSlim();
+        using var goOn = new ManualResetEventSlim();
+        var first = new FakePhoneSource(photo) { FailOn = _ => { copying.Set(); goOn.Wait(TimeSpan.FromSeconds(10)); return false; } };
+        var second = new FakePhoneSource(photo);
+        var waiting = new PhoneImporter(second, new FileImportLedger(path));
+
+        var running = new PhoneImporter(first, new FileImportLedger(path)).ImportAsync(_dir);
+        Assert.True(copying.Wait(TimeSpan.FromSeconds(10)));
+        var refused = await Assert.ThrowsAsync<ImportRunningException>(() => waiting.ImportAsync(_dir));
+        goOn.Set();
+
+        Assert.Contains("Another import is running", refused.Message);
+        Assert.Equal(1, (await running).Copied);
+        Assert.Equal(1, (await waiting.ImportAsync(_dir)).Skipped);
+        Assert.Empty(second.Copied);
+        Assert.False(File.Exists(path + ".lock"));
     }
 
     [Fact]

@@ -87,10 +87,19 @@ public static class DropZoneTools
         var target = destination ?? Config.PhotoFolder;
 
         // Share the tray app's ledger so an import here is not repeated there, and vice versa.
-        var importer = new PhoneImporter(source, new FileImportLedger(Config.LedgerPath));
+        var ledger = new FileImportLedger(Config.LedgerPath);
 
-        var result = await importer.ImportAsync(
-            source.EnumerateNewest(filter, count, cancellationToken: cancellationToken), target, null, cancellationToken);
+        ImportResult result;
+        try
+        {
+            ledger.Open().Dispose(); // before the walk, which takes minutes; the import itself asks again
+            result = await new PhoneImporter(source, ledger).ImportAsync(
+                source.EnumerateNewest(filter, count, cancellationToken: cancellationToken), target, null, cancellationToken);
+        }
+        catch (ImportRunningException ex)
+        {
+            return ex.Message;
+        }
 
         var report = $"into {target}\n" +
                      $"copied={result.Copied} skipped={result.Skipped} failed={result.Failed} bytes={result.BytesCopied:N0}";

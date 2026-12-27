@@ -40,6 +40,7 @@ public sealed class PhoneImporter(IPhoneSource source, IImportLedger ledger)
     {
         return await Task.Run(() =>
         {
+            using var turn = ledger.Open();
             var plan = ImportPlanner.Plan(items, destinationRoot, ledger.AlreadyImported());
 
             var copied = 0;
@@ -140,8 +141,18 @@ public sealed class PhoneImporter(IPhoneSource source, IImportLedger ledger)
     }
 }
 
+/// <summary>Another process imports into the same ledger.</summary>
+public sealed class ImportRunningException() : IOException("Another import is running already. Try again when it has finished.");
+
 public interface IImportLedger
 {
+    /// <summary>
+    /// Keeps other imports away from this ledger until disposed and takes in what they recorded, so that
+    /// two never copy the same file at once.
+    /// </summary>
+    /// <exception cref="ImportRunningException">Another import has it open.</exception>
+    IDisposable Open();
+
     IReadOnlyCollection<string> AlreadyImported();
     void MarkImported(string mtpPath);
     void Save();
@@ -149,20 +160,52 @@ public interface IImportLedger
 
 /// <summary>
 /// Remembers imported MTP paths in a plain text file so re-imports skip what is already on disk. It only
-/// ever appends: the MCP server and the tray app may import into the same file, and a crash loses nothing.
+/// ever appends: the MCP server and the tray app share the file, and a crash loses nothing.
 /// </summary>
 public sealed class FileImportLedger : IImportLedger
 {
     readonly string _path;
-    readonly HashSet<string> _seen;
+    readonly HashSet<string> _seen = new(StringComparer.OrdinalIgnoreCase);
     readonly List<string> _unsaved = [];
 
     public FileImportLedger(string path)
     {
         _path = path;
-        _seen = File.Exists(path)
-            ? new HashSet<string>(Shared(() => File.ReadAllLines(path)), StringComparer.OrdinalIgnoreCase)
-            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Read();
+    }
+
+    void Read()
+    {
+        if (File.Exists(_path)) _seen.UnionWith(Shared(() => File.ReadAllLines(_path)));
+    }
+
+    public IDisposable Open()
+    {
+        const int sharingViolation = unchecked((int)0x80070020);
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+
+        FileStream turn;
+        try
+        {
+            // A file, because Windows lets go of it even when the process that holds it crashes.
+            turn = new FileStream(
+                _path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+        }
+        catch (IOException ex) when (ex.HResult == sharingViolation)
+        {
+            throw new ImportRunningException();
+        }
+
+        try
+        {
+            Read();
+            return turn;
+        }
+        catch (Exception)
+        {
+            turn.Dispose();
+            throw;
+        }
     }
 
     public IReadOnlyCollection<string> AlreadyImported() => _seen;
