@@ -99,11 +99,20 @@ public sealed class MediaRow(MtpItem item, ThumbnailLoader thumbnails) : Notifie
             if (!_asked)
             {
                 _asked = true;
-                thumbnails.Request(Item, Show, () => _asked = false);
+                thumbnails.Request(Item, Show, Drop);
             }
 
             return _thumbnail;
         }
+    }
+
+    /// <summary>The next read asks again. A row that is on screen reads as soon as its picture is gone.</summary>
+    void Drop()
+    {
+        var shown = _thumbnail is not null;
+        _thumbnail = null;
+        _asked = false;
+        if (shown) Raise(nameof(Thumbnail));
     }
 
     void Show(byte[]? picture)

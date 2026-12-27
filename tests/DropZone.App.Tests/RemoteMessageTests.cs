@@ -3,6 +3,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using DropZone.Client;
 using DropZone.Core;
 using DropZone.LocalSend;
 using Microsoft.AspNetCore.Builder;
@@ -81,14 +82,12 @@ public sealed class RemoteMessageTests : IAsyncLifetime
         Assert.Empty(_onPhone);
     }
 
-    [Fact]
-    public async Task A_busy_phone_gets_the_report_a_little_later()
+    /// <summary>A phone that answers each message as told, after a while if need be, and notes what it was sent.</summary>
+    async Task QuickReportsTo(Func<int, HttpContext, Task<int>> answer, Func<ConcurrentQueue<string>, Task> check)
     {
         _service.Scripts.Create("quick.cmd", "@echo done");
         _service.Scripts.SetRemoteEnabled("quick.cmd", true);
 
-        // Takes "started", is busy showing it, then takes the report.
-        var answers = new Queue<int>([204, 409, 204]);
         var asked = new ConcurrentQueue<string>();
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = Path.GetTempPath() });
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -98,7 +97,7 @@ public sealed class RemoteMessageTests : IAsyncLifetime
         {
             var request = await context.Request.ReadFromJsonAsync<PrepareUploadRequest>(LocalSendJson.Options);
             asked.Enqueue(request!.Files.Values.Single().Preview!);
-            context.Response.StatusCode = answers.Dequeue();
+            context.Response.StatusCode = await answer(asked.Count, context);
         });
         await phone.StartAsync();
 
@@ -106,11 +105,69 @@ public sealed class RemoteMessageTests : IAsyncLifetime
         {
             Alias = "phone", Fingerprint = _phoneInfo.Fingerprint, Protocol = "http", Port = new Uri(phone.Urls.Single()).Port
         }, "127.0.0.1", true));
-        for (var i = 0; i < 200 && asked.Count < 3; i++) await Task.Delay(50);
+        await check(asked);
+    }
 
-        Assert.Equal("DropZone: started quick.", asked.First());
-        Assert.Equal(3, asked.Count);
-        Assert.All(asked.Skip(1), text => Assert.StartsWith("DropZone: script ended: quick, exit code 0", text));
+    [Fact]
+    public async Task A_phone_that_stays_busy_for_long_still_gets_the_report()
+    {
+        _service.ReportPauses = [TimeSpan.FromMilliseconds(5), TimeSpan.FromMilliseconds(10)];
+
+        // Takes "started", is busy showing it, then takes the report.
+        await QuickReportsTo((count, _) => Task.FromResult(count is 1 or 12 ? 204 : 409), async asked =>
+        {
+            for (var i = 0; i < 200 && asked.Count < 12; i++) await Task.Delay(50);
+            await Task.Delay(200);
+
+            Assert.Equal("DropZone: started quick.", asked.First());
+            Assert.Equal(12, asked.Count);
+            Assert.All(asked.Skip(1), text => Assert.StartsWith("DropZone: script ended: quick, exit code 0", text));
+        });
+    }
+
+    [Fact]
+    public async Task A_phone_that_is_never_free_is_given_up_after_the_limit()
+    {
+        _service.ReportPauses = [TimeSpan.FromMilliseconds(50)];
+        _service.ReportLimit = TimeSpan.FromMilliseconds(500);
+
+        await QuickReportsTo((count, _) => Task.FromResult(count == 1 ? 204 : 409), async asked =>
+        {
+            for (var i = 0; i < 200 && asked.Count < 2; i++) await Task.Delay(50);
+            await Task.Delay(1000);
+            var tries = asked.Count;
+            await Task.Delay(300);
+            Assert.InRange(tries, 3, 12);
+            Assert.Equal(tries, asked.Count);
+        });
+    }
+
+    [Fact]
+    public async Task The_report_waits_longer_than_other_replies_and_holds_up_nothing()
+    {
+        _service.ReplyLimit = TimeSpan.FromMilliseconds(700);
+        var givenUp = new ConcurrentQueue<int>();
+        var closed = new TaskCompletionSource<bool>();
+
+        // The person closes neither "started" nor the report for a while.
+        await QuickReportsTo(async (count, context) =>
+        {
+            if (count > 2) return 204;
+            try { await Task.Delay(2000, context.RequestAborted); }
+            catch (OperationCanceledException) { givenUp.Enqueue(count); }
+            if (count == 2) closed.TrySetResult(true);
+            return 204;
+        }, async asked =>
+        {
+            for (var i = 0; i < 200 && asked.Count < 2; i++) await Task.Delay(50);
+
+            await Say("help");
+            Assert.Contains("quick", (await PhoneGets(1)).Single());
+            Assert.False(closed.Task.IsCompleted);
+
+            await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal([1], givenUp);
+        });
     }
 
     [Fact]
@@ -126,6 +183,70 @@ public sealed class RemoteMessageTests : IAsyncLifetime
         Assert.StartsWith("DropZone: script ended: loud, exit code 7", messages[1]);
         Assert.EndsWith("line 3000", messages[1]);
         Assert.InRange(Encoding.UTF8.GetByteCount(messages[1]), 8000, LocalSendProtocol.MaxMessageBytes);
+    }
+
+    /// <summary>The command line or an agent, talking to this service through a pipe of the test's own.</summary>
+    async Task<T> FromAnotherProcess<T>(Func<PeerClient, Task<T>> ask)
+    {
+        var pipe = $"DropZone.Test.{Guid.NewGuid():N}";
+        using var server = new IpcServer(_service, pipe);
+        server.Start();
+        return await ask(new PeerClient(
+            () => throw new InvalidOperationException("sent without the app"),
+            (_, _) => throw new InvalidOperationException("searched without the app"), pipe));
+    }
+
+    [Fact]
+    public async Task What_another_process_sends_goes_through_the_app_into_its_history()
+    {
+        _phone.DownloadFolder = () => Path.Combine(_root, "on-phone");
+        var file = Path.Combine(_root, "a.txt");
+        await File.WriteAllTextAsync(file, "a");
+        var address = $"127.0.0.1:{_phoneInfo.Port}";
+
+        var answers = await FromAnotherProcess(async client => new[]
+        {
+            await client.SendFilesAsync(address, [file], null, default),
+            await client.SendTextAsync(address, "two\nlines", null, default),
+            await client.SendTextAsync("nobody", "hi", null, default)
+        });
+
+        Assert.Equal([true, true, false], answers.Select(a => a.Ok));
+        Assert.Contains("Sent 1 file(s) to phone", answers[0].Text);
+        Assert.Equal(["two\nlines"], _onPhone);
+        var sent = _service.History.Entries.Where(e => e.Direction == TransferDirection.Sent).ToList();
+        Assert.Contains(sent, e => e.Files is [{ FileName: "a.txt" }]);
+        Assert.Contains(sent, e => e.Text == "two\nlines");
+        Assert.Equal(2, sent.Count);
+    }
+
+    [Fact]
+    public async Task A_process_that_is_ended_takes_its_transfer_along()
+    {
+        var file = Path.Combine(_root, "a.txt");
+        await File.WriteAllTextAsync(file, "a");
+        var asked = new TaskCompletionSource();
+        var givenUp = new TaskCompletionSource();
+        _phone.ApproveTransfer = async (_, senderGone) =>
+        {
+            asked.TrySetResult();
+            try { await Task.Delay(Timeout.Infinite, senderGone); }
+            finally { givenUp.TrySetResult(); }
+            return false;
+        };
+
+        await FromAnotherProcess(async client =>
+        {
+            using var stop = new CancellationTokenSource();
+            var sending = client.SendFilesAsync($"127.0.0.1:{_phoneInfo.Port}", [file], null, stop.Token);
+            await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sending);
+            await givenUp.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            return true;
+        });
+
+        Assert.DoesNotContain(_service.History.Entries, e => e.Direction == TransferDirection.Sent);
     }
 
     async Task SendFromPhoneAsync(string name)

@@ -109,6 +109,24 @@ public sealed class ScriptRunTests : IDisposable
     }
 
     [Fact]
+    public async Task Stopping_also_ends_what_lost_its_own_parent()
+    {
+        // The cmd in between is gone at once, so nothing leads from the script to the program any more.
+        var run = Start("orphan.cmd",
+            "@cmd /c start /b powershell -NoProfile -Command \"Write-Output $PID; Start-Sleep 60\"\r\n@ping -n 60 127.0.0.1 >nul");
+
+        for (var i = 0; i < 100 && run.Output.Length == 0; i++) await Task.Delay(100);
+        using var orphan = Process.GetProcessById(int.Parse(run.Output));
+
+        Assert.True(run.Stop());
+        try { Assert.True(orphan.WaitForExit(5000)); }
+        finally { orphan.Kill(); }
+
+        await Ended(run);
+        Assert.Equal("stopped", run.Status);
+    }
+
+    [Fact]
     public async Task A_program_left_behind_does_not_keep_the_run_going()
     {
         var watch = Stopwatch.StartNew();

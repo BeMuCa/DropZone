@@ -105,6 +105,29 @@ public sealed class AutoImporterTests : IDisposable
     }
 
     [Fact]
+    public async Task An_import_of_another_program_is_waited_for_without_giving_up()
+    {
+        var walks = 0;
+        _phone.OnScan = () => walks++;
+        _importer.Progress += _ => walks++;
+        using (new FileImportLedger(_settings.LedgerPath).Open()) await Look(Ready, Ready, Ready, Ready, Ready);
+        Assert.Equal(0, walks);
+        Assert.Empty(_results);
+
+        // Somebody else may also start while the phone is walked.
+        IDisposable? other = null;
+        _phone.OnScan = () => other = new FileImportLedger(_settings.LedgerPath).Open();
+        await Look(Ready);
+        Assert.Empty(_phone.Copied);
+        Assert.Empty(_results);
+
+        other!.Dispose();
+        _phone.OnScan = null;
+        await Look(Ready);
+        Assert.StartsWith("Phone: 2 new file(s) imported", _results.Single());
+    }
+
+    [Fact]
     public async Task What_a_locked_phone_left_out_is_fetched_at_the_next_look()
     {
         _phone.Unread = 1;

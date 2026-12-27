@@ -70,13 +70,36 @@ public static class SafeFolder
         path = "";
         if (string.IsNullOrWhiteSpace(name) || name.Length > MaxLength) return false;
 
+        // iOS may send "ü" as two characters, which Windows would take for a different folder.
+        try { name = name.Normalize(); }
+        catch (ArgumentException) { return false; } // not valid Unicode
+
         var segments = name.Split('/', '\\');
         if (!segments.All(IsPlain)) return false;
 
         path = Path.GetFullPath(Path.Combine([root, .. segments]));
         return path.StartsWith(
             Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + Path.DirectorySeparatorChar,
-            StringComparison.OrdinalIgnoreCase);
+            StringComparison.OrdinalIgnoreCase) && !PassesLink(root, path);
+    }
+
+    /// <summary>
+    /// True when <paramref name="path"/> or a folder between it and <paramref name="root"/> is a junction
+    /// or symlink, which leads somewhere the name does not say. The root itself may be one.
+    /// </summary>
+    public static bool PassesLink(string root, string path)
+    {
+        root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        for (var at = Path.GetFullPath(path); at.Length > root.Length; at = Path.GetDirectoryName(at)!)
+        {
+            // The attribute first: drives that know no links, such as exFAT, may fail when asked for the target.
+            // The target as well: files kept in a cloud carry the attribute too.
+            var folder = new DirectoryInfo(at);
+            if (folder.Exists && folder.Attributes.HasFlag(FileAttributes.ReparsePoint) && folder.LinkTarget is not null)
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>Windows drops trailing dots and spaces, and gives device names a meaning of their own.</summary>

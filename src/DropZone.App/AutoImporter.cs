@@ -90,6 +90,7 @@ public sealed class AutoImporter(IPhoneSource source, Settings settings, PhoneGa
         photos &= !_photosDone;
         videos &= !_videosDone;
         if (!photos && !videos) return;
+        if (OthersImport()) return; // the next look tries again
 
         MediaKind? kind = photos && videos ? null : photos ? MediaKind.Photo : MediaKind.Video;
         string? result;
@@ -106,6 +107,18 @@ public sealed class AutoImporter(IPhoneSource source, Settings settings, PhoneGa
         // Only now: whoever hears that it is over may want the phone next.
         Progress?.Invoke(null);
         if (result is not null && !_closing.IsCancellationRequested) Finished?.Invoke(result);
+    }
+
+    /// <summary>Whether an agent is importing. Asked before the walk, which takes minutes.</summary>
+    bool OthersImport()
+    {
+        try
+        {
+            new FileImportLedger(settings.LedgerPath).Open().Dispose();
+            return false;
+        }
+        catch (ImportRunningException) { return true; }
+        catch (Exception) { return false; } // the import runs into the same and reports it
     }
 
     /// <summary>
@@ -147,6 +160,10 @@ public sealed class AutoImporter(IPhoneSource source, Settings settings, PhoneGa
                 return (copied == 0
                     ? $"{phone}: nothing new to import"
                     : $"{phone}: {copied} new file(s) imported, {Human.Bytes(done.BytesCopied)}", true);
+        }
+        catch (ImportRunningException)
+        {
+            return (null, false); // started during the walk; the next look tries again
         }
         catch (Exception ex)
         {

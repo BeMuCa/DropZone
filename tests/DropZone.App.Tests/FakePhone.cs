@@ -15,6 +15,7 @@ sealed class FakePhone : IPhoneSource
     /// <summary>The name of a file that cannot be copied.</summary>
     public string? Broken { get; set; }
     public Action? OnScan { get; set; }
+    public byte[]? Picture { get; set; }
 
     public PhoneStatus Status() => Now;
 
@@ -41,6 +42,6 @@ sealed class FakePhone : IPhoneSource
     public byte[]? Thumbnail(MtpItem item)
     {
         Asked.Enqueue(item.Path);
-        return null;
+        return Picture;
     }
 }

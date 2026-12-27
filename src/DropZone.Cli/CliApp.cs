@@ -1,13 +1,12 @@
-using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using DropZone.Client;
+using DropZone.Core;
 using DropZone.LocalSend;
 using DropZone.Mtp;
 
 namespace DropZone.Cli;
-
-public delegate Task<(IReadOnlyList<Peer> Peers, string? BindFailure)> Discover(int seconds, CancellationToken cancellationToken);
 
 /// <summary>
 /// The commands, apart from the process they run in. Results go to <paramref name="output"/> and
@@ -16,7 +15,8 @@ public delegate Task<(IReadOnlyList<Peer> Peers, string? BindFailure)> Discover(
 /// </summary>
 public sealed class CliApp(
     TextWriter output, TextWriter error, IPhoneSource phone,
-    Func<(DeviceInfo Self, X509Certificate2 Identity)> whoWeAre, Discover? discover = null)
+    Func<(DeviceInfo Self, X509Certificate2 Identity)> whoWeAre, Discover? discover = null,
+    string pipeName = DropZoneIpc.PipeName)
 {
     const string Usage = """
         usage:
@@ -77,11 +77,6 @@ public sealed class CliApp(
         catch (OperationCanceledException)
         {
             error.WriteLine(cancellationToken.IsCancellationRequested ? "Cancelled." : "The other device did not answer in time.");
-            return 1;
-        }
-        catch (PinRequiredException ex)
-        {
-            error.WriteLine($"{ex.Message} Pass it with --pin.");
             return 1;
         }
         catch (Exception ex)
@@ -182,6 +177,7 @@ public sealed class CliApp(
         output.WriteLine($"importing into {destination}{(limit > 0 ? $" (newest {limit})" : "")}");
 
         var ledger = new FileImportLedger(Path.Combine(destination, ".dropzone-ledger.txt"));
+        ledger.Open().Dispose(); // before the walk, which takes minutes; the import itself asks again
         var walk = new Walk(error);
         var picked = phone.EnumerateNewest(new MediaFilter(), limit, walk, cancellationToken);
         output.WriteLine($"  selected {picked.Count} file(s)");
@@ -235,49 +231,21 @@ public sealed class CliApp(
         return peers.Count > 0 ? 0 : 1;
     }
 
-    async Task<Peer> ResolveAsync(string key, CancellationToken cancellationToken)
-    {
-        var parts = key.Split(':');
-        var port = LocalSendProtocol.DefaultPort;
+    PeerClient Client => new(whoWeAre, FindPeersAsync, pipeName);
 
-        if (PeerProbe.TryParseAddress(parts[0], out var address) &&
-            (parts.Length == 1 || (parts.Length == 2 && int.TryParse(parts[1], out port) && port is > 0 and < 65536)))
-        {
-            var (self, identity) = whoWeAre();
-            return await new PeerProbe(self, identity).FindAsync(address, port)
-                   ?? throw new IOException($"No other LocalSend device answers at {address}:{port}.");
-        }
-
-        var (peers, bindFailure) = await FindPeersAsync(3, cancellationToken);
-
-        return peers.Find(key) ?? throw new IOException(peers.Count == 0
-            ? "No device answered. Try its IP address." +
-              (bindFailure is null ? "" : $" The discovery port is taken by another app: {bindFailure}")
-            : $"No device matched \"{key}\". Visible: {string.Join(", ", peers.Select(p => p.Alias))}");
-    }
-
-    async Task<int> SendAsync(string key, List<string> paths, string? pin, CancellationToken cancellationToken)
-    {
-        var missing = paths.Where(path => !Path.Exists(path)).ToList();
-        if (missing.Count > 0) throw new IOException($"Not found: {string.Join(", ", missing)}");
-
-        var peer = await ResolveAsync(key, cancellationToken);
-        var (self, identity) = whoWeAre();
-        var result = await new LocalSendSender(self, identity).SendAsync(peer, paths, null, cancellationToken, pin);
-
-        output.WriteLine($"Sent {result} to {peer.Alias} ({peer.Address}).");
-        return result.Complete ? 0 : 1;
-    }
+    async Task<int> SendAsync(string key, List<string> paths, string? pin, CancellationToken cancellationToken) =>
+        Tell(await Client.SendFilesAsync(key, paths, pin, cancellationToken));
 
     async Task<int> TextAsync(string key, string message, string? pin, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(message)) throw new UsageException("The message is empty.");
 
-        var peer = await ResolveAsync(key, cancellationToken);
-        var (self, identity) = whoWeAre();
-        await new LocalSendSender(self, identity).SendTextAsync(peer, message, cancellationToken, pin);
+        return Tell(await Client.SendTextAsync(key, message, pin, cancellationToken));
+    }
 
-        output.WriteLine($"Sent to {peer.Alias} ({peer.Address}).");
-        return 0;
+    int Tell(IpcResponse answer)
+    {
+        (answer.Ok ? output : error).WriteLine(answer.Text + (answer.PinNeeded ? " Pass it with --pin." : ""));
+        return answer is { Ok: true, Complete: true } ? 0 : 1;
     }
 }

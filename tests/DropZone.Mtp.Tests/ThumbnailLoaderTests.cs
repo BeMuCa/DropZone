@@ -78,6 +78,31 @@ public class ThumbnailLoaderTests
     }
 
     [Fact]
+    public async Task Only_the_latest_pictures_are_kept()
+    {
+        var phone = new SlowPhone();
+        phone.Step.Release(1000);
+        var loader = new ThumbnailLoader(phone, () => false);
+        using var loaded = new SemaphoreSlim(0);
+        var dropped = new ConcurrentQueue<int>();
+        for (var i = 0; i < ThumbnailLoader.MaxKept + 2; i++)
+        {
+            var row = i;
+            loader.Request(Item($"{i}"), _ => loaded.Release(), () => dropped.Enqueue(row));
+            Assert.True(await loaded.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+
+        await Until(() => dropped.Count == 2);
+        Assert.Equal([0, 1], dropped);
+
+        loader.Clear(); // a new list starts from nothing
+        loader.Request(Item("new"), _ => loaded.Release(), () => { });
+        Assert.True(await loaded.WaitAsync(TimeSpan.FromSeconds(5)));
+        await Task.Delay(100);
+        Assert.Equal(2, dropped.Count);
+    }
+
+    [Fact]
     public void Rows_scrolled_past_long_ago_are_dropped_and_may_ask_again()
     {
         var loader = new ThumbnailLoader(new SlowPhone(), () => true);

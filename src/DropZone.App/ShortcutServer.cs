@@ -172,7 +172,7 @@ public sealed class ShortcutServer(
             keep = true;
             var entry = filer.Take(
                 new CompletedTransfer("", Sender, files, arrivedIn, SenderVerified: false),
-                string.IsNullOrEmpty(wanted) ? null : wanted);
+                string.IsNullOrEmpty(wanted) ? null : wanted)!; // there are files, checked above
             Filed?.Invoke();
 
             var stayed = targetFolder.Length > 0 && entry.Files.Any(f =>

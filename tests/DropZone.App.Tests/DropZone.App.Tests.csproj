@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\DropZone.App\DropZone.App.csproj" />
+    <ProjectReference Include="..\..\src\DropZone.Client\DropZone.Client.csproj" />
   </ItemGroup>
 
 </Project>

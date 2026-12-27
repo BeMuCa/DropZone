@@ -199,6 +199,31 @@ public sealed class TransferRoundTripTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task The_start_of_a_transfer_is_told_and_its_end_even_when_nothing_arrived()
+    {
+        var told = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        _receiver.TransferStarted += s => told.Enqueue($"start {s.SessionId}");
+        _receiver.TransferCompleted += t => told.Enqueue($"end {t.SessionId} {t.Files.Count} {t.Interrupted}");
+        using var handler = new HttpClientHandler
+        {
+            ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
+        };
+        using var http = new HttpClient(handler);
+
+        using var prepared = await http.PostAsJsonAsync($"{ReceiverPeer.BaseUrl}{LocalSendProtocol.PrepareUploadPath}",
+            new PrepareUploadRequest
+            {
+                Info = SenderInfo(), Files = new() { ["0"] = new FileDto { Id = "0", FileName = "a.bin", Size = 1 } }
+            }, LocalSendJson.Options);
+        var session = (await prepared.Content.ReadFromJsonAsync<PrepareUploadResponse>(LocalSendJson.Options))!.SessionId;
+        Assert.Equal([$"start {session}"], told);
+
+        using var cancelled = await http.PostAsync(
+            $"{ReceiverPeer.BaseUrl}{LocalSendProtocol.CancelPath}?sessionId={session}", null);
+        Assert.Equal([$"start {session}", $"end {session} 0 True"], told);
+    }
+
+    [Fact]
     public async Task A_text_message_arrives_without_leaving_a_file()
     {
         var text = new TaskCompletionSource<ReceivedText>(TaskCreationOptions.RunContinuationsAsynchronously);

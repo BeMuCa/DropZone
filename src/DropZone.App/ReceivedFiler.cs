@@ -22,12 +22,32 @@ public sealed class ReceivedFiler(Settings settings, TransferHistory history, Ti
     readonly Dictionary<string, Last> _last = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, string> _next = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The session arriving now, by fingerprint. While it runs, a message means this one.</summary>
+    readonly Dictionary<string, string> _running = new(StringComparer.OrdinalIgnoreCase);
+
+    public void Started(ReceiveSession session)
+    {
+        if (!session.SenderVerified) return;
+        lock (_gate) _running[session.Sender.Fingerprint] = session.SessionId;
+    }
+
+    /// <summary>A receiver that was switched off drops whatever was still arriving.</summary>
+    public void ReceiverStopped()
+    {
+        lock (_gate) _running.Clear();
+    }
+
     /// <summary>Files a transfer that just finished and records it.</summary>
     /// <param name="into">The folder that came with the transfer itself.</param>
-    public TransferEntry Take(CompletedTransfer transfer, string? into = null)
+    /// <returns>Null when nothing arrived.</returns>
+    public TransferEntry? Take(CompletedTransfer transfer, string? into = null)
     {
         lock (_gate)
         {
+            if (transfer.SenderVerified && _running.GetValueOrDefault(transfer.Sender.Fingerprint) == transfer.SessionId)
+                _running.Remove(transfer.Sender.Fingerprint);
+            if (transfer.Files.Count == 0) return null;
+
             // Without a certificate the fingerprint is only a claim, so nothing may hang on it.
             // What broke off is only noticed when the next transfer starts, which is the one that was meant.
             var sender = transfer is { SenderVerified: true, Interrupted: false } ? transfer.Sender.Fingerprint : null;
@@ -72,7 +92,8 @@ public sealed class ReceivedFiler(Settings settings, TransferHistory history, Ti
 
         lock (_gate)
         {
-            if (_last.TryGetValue(fingerprint, out var last) &&
+            var arriving = _running.ContainsKey(fingerprint);
+            if (!arriving && _last.TryGetValue(fingerprint, out var last) &&
                 _time.GetUtcNow() - last.Arrived <= LastTransferCounts &&
                 last.Items.Any(i => File.Exists(i.File.Path)))
             {
@@ -90,7 +111,9 @@ public sealed class ReceivedFiler(Settings settings, TransferHistory history, Ti
             }
 
             _next[fingerprint] = folderName;
-            return $"your next transfer goes to {folderName}";
+            return arriving
+                ? $"the transfer that is still arriving goes to {folderName}"
+                : $"your next transfer goes to {folderName}";
         }
     }
 
@@ -102,6 +125,9 @@ public sealed class ReceivedFiler(Settings settings, TransferHistory history, Ti
         var isThere = Path.GetDirectoryName(wanted)!.Equals(
             Path.GetDirectoryName(item.File.Path), StringComparison.OrdinalIgnoreCase);
         if (isThere || !File.Exists(item.File.Path)) return item;
+
+        // A subfolder of the transfer can run into a link just as the folder name can.
+        if (SafeFolder.PassesLink(settings.ReceivedFolder, Path.GetDirectoryName(wanted)!)) return item;
 
         try
         {

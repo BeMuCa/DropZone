@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using DropZone.Core;
 using DropZone.LocalSend;
@@ -28,6 +29,7 @@ public sealed class FilingTests : IDisposable
 
     public void Dispose()
     {
+        foreach (var link in _links) Directory.Delete(link); // deleting recursively stumbles over them
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
     }
 
@@ -111,6 +113,60 @@ public sealed class FilingTests : IDisposable
     [Fact]
     public void An_endless_name_is_refused() =>
         Assert.False(SafeFolder.TryResolve(_root, new string('a', 5000), out _));
+
+    [Fact]
+    public void Both_ways_to_write_an_umlaut_name_the_same_folder()
+    {
+        Assert.True(SafeFolder.TryResolve(_root, "Vertra\u0308ge", out var path));
+        Assert.Equal(Path.Combine(_root, "Vertr\u00e4ge"), path);
+    }
+
+    [Fact]
+    public void A_name_that_is_no_proper_text_is_refused() =>
+        Assert.False(SafeFolder.TryResolve(_root, "\uD800", out _));
+
+    readonly List<string> _links = [];
+
+    /// <summary>A junction rather than a symlink, which needs administrator rights.</summary>
+    void Link(string from, string to)
+    {
+        _links.Add(from);
+        using var made = Process.Start(new ProcessStartInfo("cmd", $"/c mklink /J \"{from}\" \"{to}\"")
+        {
+            CreateNoWindow = true, RedirectStandardOutput = true
+        })!;
+        made.WaitForExit();
+        Assert.Equal(0, made.ExitCode);
+    }
+
+    [Fact]
+    public void Nothing_is_filed_through_a_link_that_leads_out()
+    {
+        var outside = Directory.CreateDirectory(Path.Combine(_root, "outside")).FullName;
+        Directory.CreateDirectory(In("Real"));
+        Link(In("Out"), outside);
+        Link(In("Real", "Album"), outside);
+        _settings.FilingRules = [Rule("", "pdf", "", "Out")];
+
+        Receive("a.pdf", "Album/b.jpg");
+        Assert.Contains("cannot be used", _filer.FileFor("print-phone", "Out"));
+        Assert.Contains("cannot be used", _filer.FileFor("print-phone", "Out/2026"));
+        Assert.Equal("1 of 2 file(s) moved to Real", _filer.FileFor("print-phone", "Real"));
+
+        Assert.All(Newest.Files, f => Assert.True(File.Exists(f.Path)));
+        Assert.Empty(Directory.GetFileSystemEntries(outside));
+    }
+
+    [Fact]
+    public void Received_itself_may_be_a_link()
+    {
+        var elsewhere = Directory.CreateDirectory(Path.Combine(_root, "elsewhere")).FullName;
+        Link(_settings.ReceivedFolder, elsewhere);
+        Receive("a.pdf");
+
+        Assert.Equal("1 file(s) moved to Invoices", _filer.FileFor("print-phone", "Invoices"));
+        Assert.True(File.Exists(Path.Combine(elsewhere, "Invoices", "a.pdf")));
+    }
 
     [Theory]
     [InlineData("folder Invoices", "Invoices")]
@@ -232,6 +288,50 @@ public sealed class FilingTests : IDisposable
         Assert.Contains("12-00-00", Newest.Folder);
 
         Assert.Equal(In("Invoices"), Receive("half.pdf").Folder);
+    }
+
+    ReceiveSession Starts(string device, bool verified = true, string id = "s") => new(
+        id, "", new DeviceInfo { Alias = device, Fingerprint = $"print-{device}" },
+        new Dictionary<string, FileDto>(), new Dictionary<string, string>(), verified);
+
+    [Fact]
+    public void During_a_transfer_a_message_means_that_one()
+    {
+        var before = Receive("before.pdf");
+        _filer.Started(Starts("phone"));
+
+        Assert.Equal("the transfer that is still arriving goes to Invoices", _filer.FileFor("print-phone", "Invoices"));
+        Assert.True(File.Exists(before.Files[0].Path));
+        Assert.Equal(In("Invoices"), Receive("during.pdf").Folder);
+
+        Assert.Equal("1 file(s) moved to Contracts", _filer.FileFor("print-phone", "Contracts"));
+        Assert.True(File.Exists(In("Contracts", "during.pdf")));
+        Assert.True(File.Exists(before.Files[0].Path));
+    }
+
+    [Fact]
+    public void Only_a_proven_transfer_of_the_same_device_that_still_runs_is_meant()
+    {
+        Receive("before.pdf");
+        _filer.Started(Starts("laptop"));
+        _filer.Started(Starts("phone", verified: false));
+        Assert.StartsWith("1 file(s) moved", _filer.FileFor("print-phone", "One"));
+
+        _filer.Started(Starts("phone"));
+        _breaksOff = true;
+        Receive(); // cancelled before anything arrived
+        Assert.StartsWith("1 file(s) moved", _filer.FileFor("print-phone", "Two"));
+
+        _filer.Started(Starts("phone"));
+        _filer.ReceiverStopped();
+        Assert.StartsWith("1 file(s) moved", _filer.FileFor("print-phone", "Three"));
+
+        // The end of an earlier transfer may be noticed only after the next one has started.
+        _filer.Started(Starts("phone", id: "newer"));
+        Receive("half.pdf");
+        Assert.StartsWith("the transfer that is still", _filer.FileFor("print-phone", "Four"));
+        Assert.Single(Newest.Files);
+        Assert.False(Directory.Exists(In("Four")));
     }
 
     [Fact]

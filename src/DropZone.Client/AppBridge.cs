@@ -3,29 +3,30 @@ using System.IO.Pipes;
 using System.Text.Json;
 using DropZone.Core;
 
-namespace DropZone.Mcp;
+namespace DropZone.Client;
 
 /// <summary>
 /// Talks to the running tray app. Whatever the app owns — the receiver, the live peer list, a
 /// reply coming back from a peer — is only reachable through it, so tools ask here first and
 /// fall back to working in this process wherever that is possible at all.
 /// </summary>
-static class AppBridge
+public static class AppBridge
 {
     /// <summary>Null when the tray app is not running; otherwise whatever it answered.</summary>
     public static async Task<IpcResponse?> AskAsync(
         string command,
         Dictionary<string, string>? arguments = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string pipeName = DropZoneIpc.PipeName)
     {
         await using var pipe = new NamedPipeClientStream(
-            ".", DropZoneIpc.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            ".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
 
         try
         {
             await pipe.ConnectAsync((int)DropZoneIpc.ConnectTimeout.TotalMilliseconds, cancellationToken);
         }
-        catch (Exception ex) when (ex is TimeoutException or IOException)
+        catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException)
         {
             return null;
         }
