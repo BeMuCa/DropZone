@@ -1,7 +1,12 @@
 namespace DropZone.Mtp;
 
 /// <summary>A file on the device. <paramref name="Path"/> is the MTP path and is the identity used for dedupe.</summary>
-public sealed record MtpItem(string Path, string Name, long Size, DateTime? Modified);
+public sealed record MtpItem(string Path, string Name, long Size, DateTime? Modified)
+{
+    /// <summary>One line for a listing. A scan does not ask for sizes, so an unknown one is left out.</summary>
+    public string Describe() =>
+        $"{Name,-24} {(Size > 0 ? $"{Size,12:N0} bytes  " : "")}{(Modified is { } month ? $"{month:yyyy-MM}  " : "")}{Path}";
+}
 
 public sealed record PlannedCopy(MtpItem Item, string DestinationFolder);
 

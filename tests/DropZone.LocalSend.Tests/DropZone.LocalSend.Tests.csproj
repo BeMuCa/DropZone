@@ -21,6 +21,7 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\..\src\DropZone.LocalSend\DropZone.LocalSend.csproj" />
+    <ProjectReference Include="..\..\src\DropZone.Cli\DropZone.Cli.csproj" />
   </ItemGroup>
 
 </Project>

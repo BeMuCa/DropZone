@@ -14,7 +14,7 @@ public sealed record PhoneStatus(bool Connected, bool Unlocked, string? Name)
     };
 }
 
-public sealed record ScanProgress(string Stage, int FoldersDone, int FoldersTotal, int FilesFound)
+public sealed record ScanProgress(string Stage, int FoldersDone, int FoldersTotal, int FilesFound, int FoldersUnread = 0)
 {
     public double Fraction => FoldersTotal == 0 ? 0 : (double)FoldersDone / FoldersTotal;
 }
@@ -26,11 +26,14 @@ public interface IPhoneSource
     /// <summary>
     /// Walks the phone, handing back each media file as it is found. Streaming matters here:
     /// a full library is tens of thousands of MTP round-trips, so waiting for a complete list
-    /// means staring at nothing for minutes.
+    /// means staring at nothing for minutes. The newest month comes first, undated files last.
     /// </summary>
     void Scan(Action<MtpItem> onItem, IProgress<ScanProgress>? progress, CancellationToken cancellationToken);
 
     void CopyTo(MtpItem item, string destinationFile, CancellationToken cancellationToken = default);
+
+    /// <summary>The small preview the phone keeps for a file, or null when there is none.</summary>
+    byte[]? Thumbnail(MtpItem item);
 }
 
 public static class PhoneSourceExtensions
@@ -43,6 +46,37 @@ public static class PhoneSourceExtensions
         var items = new List<MtpItem>();
         source.Scan(items.Add, progress, cancellationToken);
         return items;
+    }
+
+    /// <summary>
+    /// The newest files that match, at most <paramref name="limit"/> of them (0 for no limit). A scan
+    /// streams newest first, so it is cut short as soon as nothing further can match — that is what
+    /// keeps this to seconds instead of the minutes a full walk costs.
+    /// </summary>
+    public static IReadOnlyList<MtpItem> EnumerateNewest(
+        this IPhoneSource source,
+        MediaFilter filter,
+        int limit = 0,
+        IProgress<ScanProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var picked = new List<MtpItem>();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        try
+        {
+            source.Scan(item =>
+            {
+                if (filter.Matches(item)) picked.Add(item);
+                if (filter.IsPast(item) || (limit > 0 && picked.Count >= limit)) stop.Cancel();
+            }, progress, stop.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Expected: the walk was ended here, not by the caller.
+        }
+
+        return picked;
     }
 }
 
@@ -140,11 +174,12 @@ public sealed class MediaDevicesPhoneSource : IPhoneSource
 
             var found = 0;
             var done = 0;
+            var unread = 0;
 
             foreach (var folder in folders)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                progress?.Report(new ScanProgress($"Scanning {folder.Name}", done, folders.Count, found));
+                progress?.Report(new ScanProgress($"Scanning {folder.Name}", done, folders.Count, found, unread));
 
                 IEnumerable<string> files;
                 try
@@ -154,6 +189,7 @@ public sealed class MediaDevicesPhoneSource : IPhoneSource
                 catch (Exception)
                 {
                     done++;
+                    unread++;
                     continue; // an unreadable folder should not end the scan
                 }
 
@@ -174,10 +210,10 @@ public sealed class MediaDevicesPhoneSource : IPhoneSource
                 }
 
                 done++;
-                progress?.Report(new ScanProgress($"Scanning {folder.Name}", done, folders.Count, found));
+                progress?.Report(new ScanProgress($"Scanning {folder.Name}", done, folders.Count, found, unread));
             }
 
-            progress?.Report(new ScanProgress($"{found} files", folders.Count, folders.Count, found));
+            progress?.Report(new ScanProgress($"{found} files", folders.Count, folders.Count, found, unread));
             return found;
         }, cancellationToken);
     }
@@ -201,4 +237,13 @@ public sealed class MediaDevicesPhoneSource : IPhoneSource
             return 0;
         }, cancellationToken);
     }
+
+    public byte[]? Thumbnail(MtpItem item) => WithDevice(device =>
+    {
+        if (device is null) throw new InvalidOperationException("iPhone is not connected.");
+
+        using var picture = new MemoryStream();
+        device.DownloadThumbnail(item.Path, picture);
+        return picture.Length == 0 ? null : picture.ToArray();
+    });
 }

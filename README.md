@@ -89,14 +89,35 @@ The tray icon opens a panel in the corner with four tabs.
 - **Receive** — the on/off switch, whether to accept automatically or ask first, an optional
   PIN, and a history with names, size and date. Click an entry to open the files, or to copy
   a message.
-- **iPhone** — Scan, then choose what to import. Split into photos and videos, newest first.
+- **iPhone** — Scan, then choose what to import. Split into photos and videos, newest first,
+  with thumbnails for the rows on screen (fetched when the scan is over). **From / to** limits
+  the list to those months, and with it what **All** ticks. **Import by itself** (off by default,
+  separately for photos and videos) takes everything not imported yet once each time a phone is
+  attached and unlocked, then shows a notification. What was left out because the
+  phone locked on the way is fetched as soon as it is unlocked again. The first time that is the whole library, and
+  every time the phone is walked once, which takes minutes.
 - **Scripts** — everything in `Scripts/`, each with a parameter box, Run, Edit and a
-  per-script Remote toggle.
+  per-script Remote toggle. **Last runs** shows how each run ended and what it printed, and
+  stops one that is still going.
 
 📌 pins the panel open when it loses focus. Turn it on before dragging files in — otherwise
 the drag steals focus and the panel hides mid-drag.
 
 Quit from the tray icon's right-click menu.
+
+## Where received files go
+
+Every transfer lands in a dated folder below `Received`, unless you say otherwise:
+
+- **Filing rules** on the Receive tab: part of the name (or a pattern such as `INV-*`), an ending
+  and a sender, and the folder for files that match all fields you filled in. The first matching
+  rule wins. Each file is looked at on its own; files from a sent folder keep their subfolders.
+- **From the phone:** send the message `folder Invoices`. It moves the last transfer that
+  device completed, if that was in the last 10 minutes, or else files its next one there. It
+  overrides the rules and works only for a **paired** device; the first time, DropZone asks you.
+
+Folders are always below `Received`; `Invoices/2026` is fine, `..`, drive letters and Windows
+device names are refused. The history shows where the files ended up.
 
 ## Scripts
 
@@ -112,6 +133,9 @@ Timer 5
 That is the whole command — no prefix needed. `run Timer 5` also works if you prefer it. The
 Scripts tab shows the exact text to send for each script, so you never have to open the file
 to find out.
+
+When the script has ended, a second message follows with its exit code and the end of its output,
+as much as fits into one message (8 KB).
 
 Send **`help`** and DropZone texts back the list of everything you are allowed to start.
 
@@ -145,6 +169,15 @@ DropZone appends the quoted script path and any parameter, so `.py` runs
 `py -3 "C:\...\Timer.py" 5`. Change `py -3` to `python3`, or point `.ps1` at `pwsh`, if you
 prefer — the Scripts tab shows the resolved command line under **Runs**.
 
+### Runs
+
+DropZone keeps the last 20 runs until it is closed: running, finished, stopped or failed with
+its exit code, and the last 64 KB each one wrote. **Stop** ends the script and the processes it
+started; a program whose own parent has already gone is not found that way. Scripts run without
+a window, so nobody can answer a prompt: a batch file with `pause` waits until you stop it, other
+scripts read an empty input. Closing DropZone does not end a running script, but nobody reads its
+output any more, which can make it fail.
+
 ## Driving it from Claude
 
 DropZone ships an MCP server, so Claude — or anything else that speaks the Model Context
@@ -162,16 +195,17 @@ If Claude runs inside WSL, point it at the same file through the drive mount ins
 |---|---|
 | `dropzone_status` | is the app running, is it receiving, which alias and folders are in use |
 | `phone_status` | whether an iPhone is attached and unlocked |
-| `phone_scan` | list media newest-first, stopping once it has `limit` files |
-| `phone_import` | copy photos and videos into dated folders |
+| `phone_scan` | list media newest-first with their month, stopping once it has `limit` files |
+| `phone_import` | copy photos and videos into dated folders, optionally only one `kind` and only `since_month` (2025-08) |
 | `discover_peers` | find the PCs and phones on this network |
-| `send_files` | send files to a peer, matched on alias or fingerprint |
-| `send_text` | send a message — the Send tab's message box |
+| `add_peer` | add a device by IP address, when discovery does not find it |
+| `send_files` | send files to a peer, matched on alias or fingerprint, with a `pin` if it wants one |
+| `send_text` | send a message — the Send tab's message box; takes a `pin` too |
 | `set_receiving` | the Receive tab's on/off switch |
 | `transfer_history` | the transfers the tray app has recorded |
 | `list_scripts` | this PC's scripts, and which are ticked for remote start |
 | `create_script` | write a new script into the Scripts folder |
-| `run_script` | run one of this PC's scripts |
+| `run_script` | run one of this PC's scripts, wait up to `wait_seconds` for it and return exit code and output |
 | `list_remote_scripts` | ask another device what it will let this PC start |
 | `run_remote_script` | start a script on another device |
 
@@ -246,7 +280,7 @@ src/DropZone.Core        settings, scripts, history — shared by the app and th
 src/DropZone.Mtp         cable import: folder parsing, planning, ledger, MediaDevices source
 src/DropZone.LocalSend   protocol v2: discovery, Kestrel receiver, sender
 src/DropZone.App         WPF tray app (H.NotifyIcon)
-src/DropZone.Cli         diagnostics for the cable path
+src/DropZone.Cli         command line: cable diagnostics, discovery, sending
 src/DropZone.Mcp         MCP server exposing the above as agent tools
 tests/                   xunit
 ```
@@ -259,7 +293,25 @@ DropZone.Cli scan              # list media the phone exposes
 DropZone.Cli import <folder>   # run a full import
 ```
 
+### Sending from a shell
+
+`DropZone.Cli` also works the network, with or without the tray app running:
+
+```powershell
+DropZone.Cli discover                            # devices on this network
+DropZone.Cli send "Living room" C:\a.pdf C:\Album # files and whole folders
+DropZone.Cli text 192.168.1.20 "Timer 5"         # by alias, fingerprint or address
+```
+
+`--pin <pin>` answers a device that asks for one, `discover --seconds <n>` listens longer, and
+`--json` makes `status`, `scan` and `discover` print one JSON document on stdout. Exit codes: 0 done,
+1 failed, incomplete or nothing found, 2 wrong usage.
+
 ## Networking notes
+
+A device that DropZone knows with encryption is not replaced by one that claims to be the same
+without it. If you switch encryption off in LocalSend on purpose, add the device again by its
+address, or restart DropZone.
 
 Discovery joins the multicast group and announces on **every** up, multicast-capable
 interface rather than letting Windows choose. Windows picks by route metric, and a

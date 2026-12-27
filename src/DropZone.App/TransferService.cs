@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.IO;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
@@ -19,13 +18,13 @@ public sealed class TransferService : IAsyncDisposable
     readonly X509Certificate2 _certificate;
     readonly DeviceInfo _self;
     readonly PeerProbe _probe;
-    readonly IPhoneSource _phone = new MediaDevicesPhoneSource();
+    readonly IPhoneSource _phone;
 
     LocalSendReceiver? _receiver;
     PeerDiscovery? _discovery;
 
-    /// <summary>Questions sent to a peer, keyed by its address, waiting for the reply to come back.</summary>
-    readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _awaitingReply = new();
+    readonly ReceivedFiler _filer;
+    readonly PendingReplies _replies = new();
 
     public Settings Settings { get; }
     public TransferHistory History { get; }
@@ -38,9 +37,12 @@ public sealed class TransferService : IAsyncDisposable
     public event Action? HistoryChanged;
     public event Action<ScriptInvocation>? ScriptInvoked;
 
-    public TransferService(Settings settings)
+    public TransferService(Settings settings, IPhoneSource? phone = null)
     {
         Settings = settings;
+        _phone = phone ?? new MediaDevicesPhoneSource();
+        Thumbnails = new ThumbnailLoader(_phone, () => Phone.IsBusy);
+        AutoImport = new AutoImporter(_phone, settings, Phone);
         settings.EnsureFolders();
         ExampleScripts.SeedIfEmpty(settings.ScriptsFolder);
 
@@ -49,20 +51,12 @@ public sealed class TransferService : IAsyncDisposable
         settings.Save();
 
         History = new TransferHistory(settings.HistoryPath);
+        _filer = new ReceivedFiler(settings, History);
         Scripts = new ScriptRegistry(settings.ScriptsFolder, settings.ScriptConfigPath, settings.Interpreters);
 
         _certificate = SelfSignedCertificate.LoadOrCreate(Settings.IdentityPath);
 
-        _self = new DeviceInfo
-        {
-            Alias = settings.Alias,
-            DeviceModel = "Windows",
-            DeviceType = "desktop",
-            Fingerprint = SelfSignedCertificate.FingerprintOf(_certificate),
-            Port = LocalSendProtocol.DefaultPort,
-            Protocol = "https",
-            Download = false
-        };
+        _self = DeviceInfo.Desktop(settings.Alias, _certificate);
 
         _probe = new PeerProbe(_self, _certificate);
     }
@@ -170,20 +164,9 @@ public sealed class TransferService : IAsyncDisposable
     Task<bool> AskAsync(string question, CancellationToken cancellationToken) =>
         AskPerson?.Invoke(question, cancellationToken) ?? Task.FromResult(false);
 
-    void OnTransferCompleted(CompletedTransfer transfer)
+    internal void OnTransferCompleted(CompletedTransfer transfer)
     {
-        History.Add(new TransferEntry
-        {
-            Direction = TransferDirection.Received,
-            PeerAlias = transfer.Sender.Alias,
-            PeerKind = PeerKindMapper.From(transfer.Sender.DeviceType),
-            When = DateTime.Now,
-            Folder = transfer.Folder,
-            Files = transfer.Files
-                .Select(f => new TransferFile(f.File.FileName, f.SavedPath, f.File.Size))
-                .ToList()
-        });
-
+        _filer.Take(transfer);
         HistoryChanged?.Invoke();
     }
 
@@ -199,12 +182,17 @@ public sealed class TransferService : IAsyncDisposable
         }
     }
 
-    async Task HandleTextAsync(ReceivedText message)
+    internal async Task HandleTextAsync(ReceivedText message)
     {
         // An answer to something we asked that device, not an instruction for us.
-        if (_awaitingReply.TryRemove(message.RemoteAddress, out var waiter))
+        if (_replies.TryAnswer(message.RemoteAddress, message.Text)) return;
+
+        if (FolderCommand.TryParse(message.Text, out var folder) && (IsPaired(message) || await PairAsync(message)))
         {
-            waiter.TrySetResult(message.Text);
+            // Also into the history: "folder structure looks good" is a message that only looks like a command.
+            AddToHistory(message);
+            _ = ReplyAsync(message, $"DropZone: {_filer.FileFor(message.Sender.Fingerprint, folder)}.");
+            HistoryChanged?.Invoke();
             return;
         }
 
@@ -212,13 +200,7 @@ public sealed class TransferService : IAsyncDisposable
 
         if (decision.Outcome == ScriptGateOutcome.NotACommand)
         {
-            History.Add(new TransferEntry
-            {
-                Direction = TransferDirection.Received,
-                PeerAlias = message.Sender.Alias,
-                PeerKind = PeerKindMapper.From(message.Sender.DeviceType),
-                Text = message.Text
-            });
+            AddToHistory(message);
             HistoryChanged?.Invoke();
             return;
         }
@@ -244,9 +226,9 @@ public sealed class TransferService : IAsyncDisposable
         var script = decision.Script!;
         try
         {
-            Scripts.Run(script, decision.Arguments);
+            var run = Scripts.Run(script, decision.Arguments);
             ScriptInvoked?.Invoke(new ScriptInvocation(script.DisplayName, message.Sender.Alias, true, "Started"));
-            _ = ReplyAsync(message, $"DropZone: started {script.HowToCall}.");
+            _ = ReportAsync(message, run);
         }
         catch (Exception ex)
         {
@@ -255,10 +237,18 @@ public sealed class TransferService : IAsyncDisposable
         }
     }
 
+    void AddToHistory(ReceivedText message) => History.Add(new TransferEntry
+    {
+        Direction = TransferDirection.Received,
+        PeerAlias = message.Sender.Alias,
+        PeerKind = PeerKindMapper.From(message.Sender.DeviceType),
+        Text = message.Text
+    });
+
     bool IsPaired(ReceivedText message) =>
         message.SenderVerified && Settings.IsPaired(message.Sender.Fingerprint);
 
-    /// <summary>The first script a device asks for is the moment to decide whether it may.</summary>
+    /// <summary>The first script or folder a device asks for is the moment to decide whether it may.</summary>
     async Task<bool> PairAsync(ReceivedText message)
     {
         if (!message.SenderVerified || Interlocked.Exchange(ref _pairing, 1) == 1) return false;
@@ -267,8 +257,8 @@ public sealed class TransferService : IAsyncDisposable
         {
             using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(1));
             if (!await AskAsync(
-                    $"{message.Sender.Alias} ({message.RemoteAddress}) wants to start \"{message.Text}\".\n\n" +
-                    "Pair it? It can then start every script ticked for remote start.", limit.Token))
+                    $"{message.Sender.Alias} ({message.RemoteAddress}) sent \"{message.Text}\".\n\n" +
+                    "Pair it? It can then start every script ticked for remote start and choose the folder its files go to.", limit.Token))
                 return false;
         }
         finally
@@ -283,12 +273,37 @@ public sealed class TransferService : IAsyncDisposable
 
     int _pairing;
 
+    /// <summary>
+    /// Tells the device that its script started, and later how it ended. A phone takes no message while
+    /// it still shows the last one, which is likely after a short script, so the second is repeated.
+    /// </summary>
+    async Task ReportAsync(ReceivedText message, ScriptRun run)
+    {
+        await ReplyAsync(message, $"DropZone: started {run.Script.HowToCall}.");
+        await run.Completion;
+
+        var report = ScriptReport.Of(run, LocalSendProtocol.MaxMessageBytes);
+        foreach (var pause in ReportRetries)
+        {
+            if (await ReplyAsync(message, report)) return;
+            await Task.Delay(pause);
+        }
+
+        await ReplyAsync(message, report);
+    }
+
+    /// <summary>A device that takes a reply and never answers must not hold up the next one.</summary>
+    static readonly TimeSpan ReplyLimit = TimeSpan.FromSeconds(30);
+
+    static readonly TimeSpan[] ReportRetries = [.. new[] { 2, 5, 10, 20, 30 }.Select(s => TimeSpan.FromSeconds(s))];
+
     /// <summary>Answers the device that sent a command, using the address the request arrived on.</summary>
-    async Task ReplyAsync(ReceivedText message, string text)
+    /// <returns>False when the device was busy and the reply is worth repeating.</returns>
+    async Task<bool> ReplyAsync(ReceivedText message, string text)
     {
         try
         {
-            if (!System.Net.IPAddress.TryParse(message.RemoteAddress, out var address)) return;
+            if (!System.Net.IPAddress.TryParse(message.RemoteAddress, out var address)) return true;
 
             var peer = new Peer(
                 message.Sender.Alias,
@@ -297,12 +312,19 @@ public sealed class TransferService : IAsyncDisposable
                 message.Sender.Port ?? LocalSendProtocol.DefaultPort,
                 message.Sender.Protocol ?? "https");
 
-            await SendTextAsync(peer, text, recordInHistory: false);
+            using var limit = new CancellationTokenSource(ReplyLimit);
+            await new LocalSendSender(_self, _certificate).SendTextAsync(peer, text, limit.Token);
+        }
+        catch (PeerBusyException)
+        {
+            return false;
         }
         catch (Exception)
         {
             // A reply is a courtesy; failing to deliver it must not affect the command itself.
         }
+
+        return true;
     }
 
     /// <summary>
@@ -325,16 +347,16 @@ public sealed class TransferService : IAsyncDisposable
     /// <summary>Adds a device by address. Null when no LocalSend device answers there.</summary>
     public async Task<Peer?> AddPeerAsync(System.Net.IPAddress address)
     {
-        var peer = await _probe.AskAsync(address) ?? await _probe.AskAsync(address, protocol: "http");
-        if (peer is not null) _discovery?.Observe(peer);
+        var peer = await _probe.FindAsync(address);
+        if (peer is not null) _discovery?.Observe(peer, chosen: true);
         return peer;
     }
 
-    public async Task SendAsync(
+    public async Task<SendResult> SendAsync(
         Peer peer, IReadOnlyList<string> paths, IProgress<SendProgress>? progress,
         CancellationToken cancellationToken = default, string? pin = null)
     {
-        await new LocalSendSender(_self, _certificate).SendAsync(peer, paths, progress, cancellationToken, pin);
+        var result = await new LocalSendSender(_self, _certificate).SendAsync(peer, paths, progress, cancellationToken, pin);
 
         History.Add(new TransferEntry
         {
@@ -343,19 +365,18 @@ public sealed class TransferService : IAsyncDisposable
             PeerKind = PeerKind.Unknown,
             When = DateTime.Now,
             Folder = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(paths[0])),
-            Files = LocalSendSender.Expand(paths)
-                .Select(f => new TransferFile(f.Name, f.Path, new FileInfo(f.Path).Length)).ToList()
+            Files = result.Sent
+                .Select(f => new TransferFile(f.Name, f.Path, f.Size)).ToList()
         });
 
         HistoryChanged?.Invoke();
+        return result;
     }
 
     /// <summary>Sends a plain text message — this is how a script is triggered on another device.</summary>
-    public async Task SendTextAsync(Peer peer, string text, bool recordInHistory = true, string? pin = null)
+    public async Task SendTextAsync(Peer peer, string text, string? pin = null)
     {
         await new LocalSendSender(_self, _certificate).SendTextAsync(peer, text, pin: pin);
-
-        if (!recordInHistory) return;
 
         History.Add(new TransferEntry
         {
@@ -378,23 +399,17 @@ public sealed class TransferService : IAsyncDisposable
             throw new InvalidOperationException(
                 "Receiving is off, so the answer would never arrive. Turn receiving on first.");
 
-        var address = peer.Address.ToString();
-        var waiter = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _awaitingReply[address] = waiter;
-
-        try
-        {
-            await SendTextAsync(peer, text, recordInHistory: false);
-
-            return await Task.WhenAny(waiter.Task, Task.Delay(timeout)) == waiter.Task
-                ? await waiter.Task
-                : null;
-        }
-        finally
-        {
-            _awaitingReply.TryRemove(address, out _);
-        }
+        return await _replies.AskAsync(
+            peer.Address.ToString(),
+            limit => new LocalSendSender(_self, _certificate).SendTextAsync(peer, text, limit), timeout);
     }
+
+    /// <summary>Taken by whoever scans or imports, so that nobody else does at the same time.</summary>
+    public PhoneGate Phone { get; } = new();
+
+    public ThumbnailLoader Thumbnails { get; }
+
+    public AutoImporter AutoImport { get; }
 
     public PhoneStatus PhoneStatus() => _phone.Status();
 
@@ -416,6 +431,7 @@ public sealed class TransferService : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        AutoImport.Dispose();
         _discovery?.Dispose();
         if (_receiver is not null) await _receiver.DisposeAsync();
         _certificate.Dispose();

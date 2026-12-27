@@ -1,6 +1,9 @@
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Text.RegularExpressions;
 using DropZone.Core;
 using DropZone.LocalSend;
 using DropZone.Mtp;
@@ -56,7 +59,14 @@ public sealed class HistoryRow(TransferEntry entry)
     public TransferEntry Entry { get; } = entry;
     public string Glyph => PeerKindMapper.Glyph(Entry.PeerKind);
     public string Summary => Entry.Summary;
-    public string Detail => $"{Entry.PeerAlias} · {Entry.When:d MMM yyyy, HH:mm}";
+    public string Detail => $"{Entry.PeerAlias} · {Entry.When:d MMM yyyy, HH:mm}{Location}";
+
+    /// <summary>The folder it was filed in; the dated folder a transfer arrives in would only repeat the line.</summary>
+    string Location =>
+        Entry is { Direction: TransferDirection.Received, Folder: { } folder } &&
+        Path.GetFileName(folder) is var name && !Regex.IsMatch(name, @"^\d{4}-\d\d-\d\d \d\d-\d\d-\d\d ")
+            ? $" · in {name}"
+            : "";
     public string SizeText => IsText ? "" : Human.Bytes(Entry.TotalBytes);
     public bool IsText => Entry.Text is not null;
 
@@ -70,12 +80,55 @@ public sealed class HistoryRow(TransferEntry entry)
     public string FullList => IsText
         ? Entry.Text!
         : string.Join("\n", Entry.Files.Take(40).Select(f => $"{f.FileName}  ({Human.Bytes(f.Size)})")) +
-          (Entry.Files.Count > 40 ? $"\n+{Entry.Files.Count - 40} more" : "");
+          (Entry.Files.Count > 40 ? $"\n+{Entry.Files.Count - 40} more" : "") +
+          (Entry.Folder is { } folder ? $"\n\n{folder}" : "");
 }
 
-public sealed class MediaRow(MtpItem item) : Notifier
+public sealed class MediaRow(MtpItem item, ThumbnailLoader thumbnails) : Notifier
 {
     bool _selected;
+    bool _asked;
+    ImageSource? _thumbnail;
+
+    /// <summary>
+    /// Asked for by the first read. The list builds only the rows on screen, so only those read it.
+    /// </summary>
+    public ImageSource? Thumbnail
+    {
+        get
+        {
+            if (!_asked)
+            {
+                _asked = true;
+                thumbnails.Request(Item, Show, () => _asked = false);
+            }
+
+            return _thumbnail;
+        }
+    }
+
+    void Show(byte[]? picture)
+    {
+        if (picture is null) return;
+
+        try
+        {
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.DecodePixelWidth = 80;
+            image.StreamSource = new MemoryStream(picture);
+            image.EndInit();
+            image.Freeze();
+            _thumbnail = image;
+        }
+        catch (Exception)
+        {
+            return; // not a picture; what the decoder throws for that depends on where it gives up
+        }
+
+        Raise(nameof(Thumbnail));
+    }
 
     public MtpItem Item { get; } = item;
     public string Name => Item.Name;
@@ -90,6 +143,21 @@ public sealed class MediaRow(MtpItem item) : Notifier
         get => _selected;
         set => Set(ref _selected, value);
     }
+}
+
+/// <summary>An entry of the month filter; no month means no limit.</summary>
+public sealed record MonthChoice(DateTime? Month)
+{
+    public string Label => Month?.ToString("MMM yyyy") ?? "Any";
+
+    /// <summary>"Any" and every month the list holds, newest first.</summary>
+    public static List<MonthChoice> For(IEnumerable<MediaRow> rows) =>
+    [
+        new(Month: null),
+        .. rows.Select(r => r.Item.Modified).OfType<DateTime>()
+            .Select(d => new DateTime(d.Year, d.Month, 1)).Distinct().OrderDescending()
+            .Select(d => new MonthChoice(d))
+    ];
 }
 
 public sealed class ScriptRow(ScriptInfo info, ScriptRegistry registry) : Notifier
@@ -125,6 +193,38 @@ public sealed class ScriptRow(ScriptInfo info, ScriptRegistry registry) : Notifi
     /// <summary>The resolved command line, so a wrong interpreter is visible before it fails.</summary>
     public string CommandLine =>
         registry.CommandLineFor(Info, string.IsNullOrWhiteSpace(_arguments) ? null : _arguments);
+}
+
+/// <summary>One line under "Last runs". Refresh re-reads a run that is still going.</summary>
+public sealed class RunRow(ScriptRun run) : Notifier
+{
+    public ScriptRun Run { get; } = run;
+
+    public string Title => Run.Arguments is null ? Run.Script.DisplayName : $"{Run.Script.DisplayName} {Run.Arguments}";
+
+    public string Detail
+    {
+        get
+        {
+            var seconds = (int)((Run.Ended ?? DateTime.Now) - Run.Started).TotalSeconds;
+            return $"{Run.Status} · {Run.Started:HH:mm:ss} · {seconds} s";
+        }
+    }
+
+    public string Output => Run.Output is { Length: > 0 } text ? text : "(no output)";
+
+    public bool IsRunning => Run.IsRunning;
+
+    /// <summary>What the row last showed; it still has to be refreshed once after its run ended.</summary>
+    public bool ShownRunning { get; private set; } = true;
+
+    public void Refresh()
+    {
+        ShownRunning = IsRunning;
+        Raise(nameof(Detail));
+        Raise(nameof(Output));
+        Raise(nameof(IsRunning));
+    }
 }
 
 /// <summary>One editable extension-to-interpreter mapping.</summary>

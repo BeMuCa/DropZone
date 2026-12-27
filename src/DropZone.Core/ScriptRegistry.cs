@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace DropZone.Core;
 
@@ -145,7 +147,35 @@ public sealed class ScriptRegistry(
         return $"{prefix} \"{script.Path}\"{tail}".TrimStart();
     }
 
-    public Process? Run(ScriptInfo script, string? arguments = null)
+    const int RunsKept = 20;
+
+    readonly Lock _runsGate = new();
+    readonly List<ScriptRun> _runs = [];
+
+    /// <summary>The last runs, newest first. One that is still going is never dropped from the list.</summary>
+    public IReadOnlyList<ScriptRun> RecentRuns
+    {
+        get { lock (_runsGate) return _runs.ToList(); }
+    }
+
+    /// <summary>A run started or ended. Raised on any thread.</summary>
+    public event Action? RunsChanged;
+
+    ScriptRun Remember(ScriptRun run)
+    {
+        lock (_runsGate)
+        {
+            _runs.Insert(0, run);
+            for (var i = _runs.Count - 1; i >= RunsKept; i--)
+                if (!_runs[i].IsRunning) _runs.RemoveAt(i);
+        }
+
+        RunsChanged?.Invoke();
+        run.Completion.ContinueWith(_ => RunsChanged?.Invoke(), TaskScheduler.Default);
+        return run;
+    }
+
+    public ScriptRun Run(ScriptInfo script, string? arguments = null)
     {
         if (!_interpreters.TryGetValue(script.Extension, out var prefix) || string.IsNullOrWhiteSpace(prefix))
             throw new InvalidOperationException(
@@ -156,9 +186,11 @@ public sealed class ScriptRegistry(
         var leadingArgs = parts.Length > 1 ? parts[1] + " " : "";
         var tail = string.IsNullOrWhiteSpace(arguments) ? "" : " " + arguments.Trim();
 
-        if (Path.GetFileNameWithoutExtension(executable).Equals("cmd", StringComparison.OrdinalIgnoreCase) &&
-            tail.IndexOfAny(CmdOperators) >= 0)
+        var isCmd = Path.GetFileNameWithoutExtension(executable).Equals("cmd", StringComparison.OrdinalIgnoreCase);
+        if (isCmd && tail.IndexOfAny(CmdOperators) >= 0)
             throw new ArgumentException($"Batch scripts do not take arguments containing {string.Join(' ', "&|<>^%")}");
+        if (isCmd && tail.Count(c => c == '"') % 2 != 0)
+            throw new ArgumentException("A quote in the arguments is not closed.");
 
         var info = new ProcessStartInfo(executable, $"{leadingArgs}\"{script.Path}\"{tail}")
         {
@@ -167,7 +199,48 @@ public sealed class ScriptRegistry(
             WorkingDirectory = Path.GetDirectoryName(script.Path)!
         };
 
-        return Process.Start(info);
+        // Everything after /c is one command line of cmd's own: "cmd /c node" has more than the script in it.
+        var command = isCmd ? Regex.Match(info.Arguments, "^(.*?/[ck]) *(.*)$", RegexOptions.IgnoreCase | RegexOptions.Singleline) : Match.Empty;
+
+        return Remember(command.Success
+            ? StartBatch(script, arguments, info, command.Groups[1].Value, command.Groups[2].Value)
+            : Start(script, arguments, info));
+    }
+
+    static ScriptRun Start(ScriptInfo script, string? arguments, ProcessStartInfo info)
+    {
+        info.RedirectStandardOutput = info.RedirectStandardError = info.RedirectStandardInput = true;
+        var process = Process.Start(info)!;
+
+        // Nobody can type into it, and it must not read the MCP server's own input instead.
+        process.StandardInput.Close();
+
+        return new ScriptRun(script, arguments, process, Task.CompletedTask,
+            process.StandardOutput.BaseStream, process.StandardError.BaseStream);
+    }
+
+    /// <summary>
+    /// Redirecting any stream takes the console input away as well, and then "timeout" refuses to
+    /// wait. So cmd itself sends the output of a batch file to us. It strips the outermost quotes.
+    /// </summary>
+    static ScriptRun StartBatch(ScriptInfo script, string? arguments, ProcessStartInfo info, string switches, string command)
+    {
+        var name = $"DropZone.Run.{Guid.NewGuid():N}";
+        var output = new NamedPipeServerStream(
+            name, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+
+        info.Arguments = $"{switches} \"{command} >\\\\.\\pipe\\{name} 2>&1\"";
+        try
+        {
+            // Listening before the start: a short batch file is gone again before we would get to it.
+            var connected = output.WaitForConnectionAsync();
+            return new ScriptRun(script, arguments, Process.Start(info)!, connected, output);
+        }
+        catch (Exception)
+        {
+            output.Dispose();
+            throw;
+        }
     }
 
     public static void OpenForEditing(ScriptInfo script) =>

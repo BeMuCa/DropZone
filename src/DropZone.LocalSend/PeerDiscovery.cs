@@ -10,6 +10,9 @@ namespace DropZone.LocalSend;
 public sealed record Peer(string Alias, string Fingerprint, IPAddress Address, int Port, string Protocol)
 {
     public string BaseUrl => $"{Protocol}://{Address}:{Port}";
+
+    /// <summary>Enough of the fingerprint to tell devices apart in a list.</summary>
+    public string ShortFingerprint => Fingerprint.Length > 12 ? Fingerprint[..12] : Fingerprint;
 }
 
 /// <summary>
@@ -25,6 +28,7 @@ public sealed class PeerDiscovery : IDisposable
     readonly PeerProbe _probe;
     readonly UdpClient _listener;
     readonly IPAddress _group;
+    readonly Func<IReadOnlyList<IPAddress>> _interfaces;
     readonly IPEndPoint _multicastEndpoint;
     readonly ConcurrentDictionary<string, Peer> _peers = new(StringComparer.OrdinalIgnoreCase);
     CancellationTokenSource? _cts;
@@ -41,19 +45,22 @@ public sealed class PeerDiscovery : IDisposable
 
     public bool CanListen => BindFailure is null;
 
-    public PeerDiscovery(DeviceInfo self, PeerProbe probe)
+    public PeerDiscovery(
+        DeviceInfo self, PeerProbe probe,
+        Func<IReadOnlyList<IPAddress>>? interfaces = null, int port = LocalSendProtocol.DefaultPort)
     {
+        _interfaces = interfaces ?? UsableInterfaceAddresses;
         _self = self;
         _probe = probe;
         _group = IPAddress.Parse(LocalSendProtocol.MulticastAddress);
-        _multicastEndpoint = new IPEndPoint(_group, LocalSendProtocol.DefaultPort);
+        _multicastEndpoint = new IPEndPoint(_group, port);
 
         _listener = new UdpClient(AddressFamily.InterNetwork);
         _listener.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
 
         try
         {
-            _listener.Client.Bind(new IPEndPoint(IPAddress.Any, LocalSendProtocol.DefaultPort));
+            _listener.Client.Bind(new IPEndPoint(IPAddress.Any, port));
             JoinedInterfaces = JoinOnEveryInterface();
         }
         catch (SocketException ex)
@@ -70,7 +77,7 @@ public sealed class PeerDiscovery : IDisposable
     {
         var joined = new List<IPAddress>();
 
-        foreach (var address in UsableInterfaceAddresses())
+        foreach (var address in _interfaces())
         {
             try
             {
@@ -126,7 +133,7 @@ public sealed class PeerDiscovery : IDisposable
 
         var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, LocalSendJson.Options);
 
-        foreach (var address in UsableInterfaceAddresses())
+        foreach (var address in _interfaces())
         {
             try
             {
@@ -150,15 +157,22 @@ public sealed class PeerDiscovery : IDisposable
     /// Records a device however it was heard of: its own announcement, its registration with our
     /// receiver, or its answer to a probe. A device that comes back on a new address replaces itself.
     /// </summary>
-    public void Observe(Peer peer)
+    /// <param name="chosen">A person named the address, so what answers there is what they mean.</param>
+    public void Observe(Peer peer, bool chosen = false)
     {
         if (string.IsNullOrEmpty(peer.Fingerprint) ||
             peer.Fingerprint.Equals(_self.Fingerprint, StringComparison.OrdinalIgnoreCase)) return;
 
-        if (_peers.TryGetValue(peer.Fingerprint, out var known) && known == peer) return;
+        // Over http a fingerprint is only a claim, and files for the device that owns it would go to whoever
+        // made it. Whoever claims it over https still has to show the certificate when something is sent.
+        var isNews = true;
+        _peers.AddOrUpdate(peer.Fingerprint, peer, (_, known) =>
+        {
+            isNews = known != peer && (chosen || peer.Protocol == "https" || known.Protocol != "https");
+            return isNews ? peer : known;
+        });
 
-        _peers[peer.Fingerprint] = peer;
-        PeerFound?.Invoke(peer);
+        if (isNews) PeerFound?.Invoke(peer);
     }
 
     async Task ListenAsync(CancellationToken token)

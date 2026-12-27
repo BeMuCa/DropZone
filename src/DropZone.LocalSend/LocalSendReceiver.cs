@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -13,10 +14,12 @@ using Microsoft.Extensions.Logging;
 
 namespace DropZone.LocalSend;
 
-public sealed record ReceivedFile(FileDto File, string SavedPath, string SessionId, DeviceInfo Sender);
+public sealed record ReceivedFile(
+    FileDto File, string SavedPath, string SessionId, DeviceInfo Sender, bool SenderVerified);
 
 public sealed record CompletedTransfer(
-    string SessionId, DeviceInfo Sender, IReadOnlyList<ReceivedFile> Files, string Folder);
+    string SessionId, DeviceInfo Sender, IReadOnlyList<ReceivedFile> Files, string Folder, bool SenderVerified,
+    bool Interrupted = false);
 
 /// <summary>
 /// A text message sent from a peer. LocalSend carries it in the preview of a single text file.
@@ -99,10 +102,10 @@ public sealed class LocalSendReceiver : IAsyncDisposable
         app.MapPost(LocalSendProtocol.RegisterPath, async (HttpContext ctx) =>
         {
             if (await ReadAsync<DeviceInfo>(ctx) is { } info && !IsImpersonating(ctx, info) &&
-                ctx.Connection.RemoteIpAddress is { } address)
+                Unmapped(ctx.Connection.RemoteIpAddress) is { } address)
             {
                 PeerRegistered?.Invoke(new Peer(
-                    info.Alias, info.Fingerprint, address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address,
+                    info.Alias, info.Fingerprint, address,
                     info.Port ?? LocalSendProtocol.DefaultPort, info.Protocol ?? "https"));
             }
 
@@ -181,7 +184,8 @@ public sealed class LocalSendReceiver : IAsyncDisposable
             if (!_sessions.TryValidate(sessionId, fileId, token, RemoteAddress(ctx), out var file))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
 
-            var sender = _sessions.Active?.Sender ?? new DeviceInfo { Alias = "Unknown" };
+            var session = _sessions.Active;
+            var sender = session?.Sender ?? new DeviceInfo { Alias = "Unknown" };
             var folder = FolderForSession(sessionId, sender);
 
             var target = SafeFileName.Deduplicate(SafeFileName.ResolveInside(folder, file!.FileName));
@@ -201,7 +205,7 @@ public sealed class LocalSendReceiver : IAsyncDisposable
                 _sessions.UploadEnded(sessionId, succeeded);
             }
 
-            var received = new ReceivedFile(file, target, sessionId, sender);
+            var received = new ReceivedFile(file, target, sessionId, sender, session?.SenderVerified ?? false);
             FileReceived?.Invoke(received);
 
             lock (_bufferGate)
@@ -218,7 +222,8 @@ public sealed class LocalSendReceiver : IAsyncDisposable
                     files = buffered ?? [];
                 }
 
-                TransferCompleted?.Invoke(new CompletedTransfer(sessionId, finished.Sender, files, folder));
+                TransferCompleted?.Invoke(new CompletedTransfer(
+                    sessionId, finished.Sender, files, folder, finished.SenderVerified));
             }
 
             return Results.Ok();
@@ -268,7 +273,8 @@ public sealed class LocalSendReceiver : IAsyncDisposable
 
         foreach (var files in interrupted)
             TransferCompleted?.Invoke(new CompletedTransfer(
-                files[0].SessionId, files[0].Sender, files, FolderForSession(files[0].SessionId, files[0].Sender)));
+                files[0].SessionId, files[0].Sender, files, FolderForSession(files[0].SessionId, files[0].Sender),
+                files[0].SenderVerified, Interrupted: true));
     }
 
     static async Task<T?> ReadAsync<T>(HttpContext ctx) where T : class
@@ -336,8 +342,11 @@ public sealed class LocalSendReceiver : IAsyncDisposable
         Download = _self.Download
     };
 
-    static string RemoteAddress(HttpContext ctx) =>
-        ctx.Connection.RemoteIpAddress?.ToString() ?? "";
+    static string RemoteAddress(HttpContext ctx) => Unmapped(ctx.Connection.RemoteIpAddress)?.ToString() ?? "";
+
+    /// <summary>We listen on both IP versions at once, where 10.0.0.5 shows up as ::ffff:10.0.0.5.</summary>
+    static IPAddress? Unmapped(IPAddress? address) =>
+        address is { IsIPv4MappedToIPv6: true } ? address.MapToIPv4() : address;
 
     public async ValueTask DisposeAsync()
     {

@@ -89,7 +89,8 @@ public sealed class IpcServer(TransferService service) : IDisposable
         }
     }
 
-    async Task<IpcResponse> ExecuteAsync(IpcRequest request, CancellationToken token)
+    /// <summary>What a request does, apart from the pipe it arrives on.</summary>
+    public async Task<IpcResponse> ExecuteAsync(IpcRequest request, CancellationToken token)
     {
         switch (request.Command)
         {
@@ -116,6 +117,18 @@ public sealed class IpcServer(TransferService service) : IDisposable
                 return new IpcResponse(true, Describe(service.Peers));
             }
 
+            case "add_peer":
+            {
+                if (!PeerProbe.TryParseAddress(request.Argument("ip"), out var address))
+                    return new IpcResponse(false, $"\"{request.Argument("ip")}\" is not an IPv4 address.");
+
+                var peer = await service.AddPeerAsync(address);
+
+                return peer is null
+                    ? new IpcResponse(false, $"No other LocalSend device answers at {address}.")
+                    : new IpcResponse(true, $"Added {peer.Alias} ({peer.Address}).");
+            }
+
             case "receive":
             {
                 var on = request.Argument("on")?.Equals("true", StringComparison.OrdinalIgnoreCase) ?? false;
@@ -135,9 +148,9 @@ public sealed class IpcServer(TransferService service) : IDisposable
                 var missing = paths.Where(p => !Path.Exists(p)).ToList();
                 if (missing.Count > 0) return new IpcResponse(false, $"Not found: {string.Join(", ", missing)}");
 
-                await service.SendAsync(peer, paths, null);
+                var result = await service.SendAsync(peer, paths, null, pin: request.Argument("pin"));
 
-                return new IpcResponse(true, $"Sent {paths.Length} file(s) to {peer.Alias} ({peer.Address}).");
+                return new IpcResponse(true, $"Sent {result} to {peer.Alias} ({peer.Address}).");
             }
 
             case "send_text":
@@ -147,7 +160,7 @@ public sealed class IpcServer(TransferService service) : IDisposable
 
                 if (string.IsNullOrWhiteSpace(text)) return new IpcResponse(false, "Nothing to send.");
 
-                await service.SendTextAsync(peer, text);
+                await service.SendTextAsync(peer, text, pin: request.Argument("pin"));
 
                 return new IpcResponse(true, $"Sent to {peer.Alias}: {text}");
             }
@@ -180,9 +193,12 @@ public sealed class IpcServer(TransferService service) : IDisposable
                 if (script is null) return new IpcResponse(false, $"No script called \"{name}\".");
 
                 var arguments = request.Argument("arguments");
-                service.Scripts.Run(script, arguments);
+                var run = service.Scripts.Run(script, arguments);
+                await run.WaitAsync(int.TryParse(request.Argument("seconds"), out var wait) ? wait : 0, token);
 
-                return new IpcResponse(true, $"Started: {service.Scripts.CommandLineFor(script, arguments)}");
+                return new IpcResponse(true,
+                    $"Started: {service.Scripts.CommandLineFor(script, arguments)}\n" +
+                    ScriptReport.Of(run, LocalSendProtocol.MaxMessageBytes));
             }
 
             case "remote_scripts":
@@ -207,7 +223,7 @@ public sealed class IpcServer(TransferService service) : IDisposable
                 var reply = await service.AskAsync(peer, command, TimeSpan.FromSeconds(10));
 
                 return new IpcResponse(true, reply ??
-                    $"Sent \"{command}\" to {peer.Alias}, which did not answer. It runs the script only if " +
+                    $"No answer from {peer.Alias} to \"{command}\". It runs the script only if " +
                     "that script is ticked for remote start there.");
             }
 
@@ -220,7 +236,7 @@ public sealed class IpcServer(TransferService service) : IDisposable
         peers.Count == 0
             ? "No peers are visible."
             : $"{peers.Count} peer(s):\n" + string.Join("\n", peers.Select(p =>
-                $"{p.Alias,-20} {p.Address}:{p.Port}  {p.Protocol}  {p.Fingerprint[..12]}"));
+                $"{p.Alias,-20} {p.Address}:{p.Port}  {p.Protocol}  {p.ShortFingerprint}"));
 
     Peer Resolve(string? key)
     {
@@ -228,9 +244,7 @@ public sealed class IpcServer(TransferService service) : IDisposable
 
         var peers = service.Peers;
 
-        var match = peers.FirstOrDefault(p =>
-            p.Alias.Equals(key, StringComparison.OrdinalIgnoreCase) ||
-            p.Fingerprint.StartsWith(key, StringComparison.OrdinalIgnoreCase));
+        var match = peers.Find(key);
 
         return match ?? throw new ArgumentException(peers.Count == 0
             ? "No peers are visible — open DropZone or LocalSend on the other device."

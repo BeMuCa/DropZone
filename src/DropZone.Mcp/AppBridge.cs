@@ -1,5 +1,6 @@
 using System.IO;
 using System.IO.Pipes;
+using System.Text.Json;
 using DropZone.Core;
 
 namespace DropZone.Mcp;
@@ -29,14 +30,23 @@ static class AppBridge
             return null;
         }
 
-        await using var writer = new StreamWriter(pipe, leaveOpen: true) { AutoFlush = true };
+        // Not disposed: it holds nothing back, and disposing it throws once the app has gone.
+        var writer = new StreamWriter(pipe, leaveOpen: true) { AutoFlush = true };
         using var reader = new StreamReader(pipe, leaveOpen: true);
 
-        await writer.WriteLineAsync(DropZoneIpc.Write(new IpcRequest(command, arguments)));
+        try
+        {
+            await writer.WriteLineAsync(DropZoneIpc.Write(new IpcRequest(command, arguments)));
 
-        var line = await reader.ReadLineAsync(cancellationToken);
+            if (await reader.ReadLineAsync(cancellationToken) is { } line) return DropZoneIpc.Read<IpcResponse>(line);
+        }
+        catch (Exception ex) when (ex is IOException or JsonException)
+        {
+            // Cut off half way, the same as no answer.
+        }
 
-        return line is null ? null : DropZoneIpc.Read<IpcResponse>(line);
+        // Not null: the caller would do the same thing again here, and the app may have done it already.
+        return new IpcResponse(false, "The app closed before it answered. It may have carried this out already.");
     }
 
     public static string Text(IpcResponse response) => response.Ok ? response.Text : $"DropZone: {response.Text}";

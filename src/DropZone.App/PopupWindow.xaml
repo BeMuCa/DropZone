@@ -8,6 +8,7 @@
         AllowDrop="True">
 
     <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="VisibleIf"/>
         <SolidColorBrush x:Key="Surface" Color="#1E1F22"/>
         <SolidColorBrush x:Key="SurfaceAlt" Color="#2A2C30"/>
         <SolidColorBrush x:Key="SurfaceRow" Color="#33363B"/>
@@ -188,7 +189,8 @@
                     <TextBlock Grid.Column="0" Text="{Binding Glyph}" FontSize="15" Margin="0,0,9,0"
                                VerticalAlignment="Center"/>
                     <StackPanel Grid.Column="1">
-                        <TextBlock Text="{Binding Summary}" Foreground="#F0F2F5" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="{Binding Summary}" Foreground="#F0F2F5" FontSize="12" TextTrimming="CharacterEllipsis"
+                                   MaxHeight="50"/>
                         <TextBlock Text="{Binding Contents}" Foreground="#C4C8CD" FontSize="10" TextTrimming="CharacterEllipsis">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock">
@@ -208,22 +210,49 @@
             </Border>
         </DataTemplate>
         <!-- One media file on the phone -->
+        <!-- Builds only the rows on screen: a library has thousands, and each row asks for its thumbnail. -->
+        <Style x:Key="LazyList" TargetType="ItemsControl">
+            <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+            <Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel"/>
+            <Setter Property="VirtualizingPanel.CacheLength" Value="0"/>
+            <Setter Property="ItemsPanel">
+                <Setter.Value>
+                    <ItemsPanelTemplate>
+                        <VirtualizingStackPanel/>
+                    </ItemsPanelTemplate>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ItemsControl">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" CanContentScroll="True">
+                            <ItemsPresenter/>
+                        </ScrollViewer>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <DataTemplate x:Key="MediaRow">
             <Border Background="{StaticResource SurfaceRow}" CornerRadius="8" Padding="8,6" Margin="0,0,0,4">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <CheckBox Grid.Column="0" IsChecked="{Binding Selected, Mode=TwoWay}"
-                              VerticalAlignment="Center" Margin="0,0,8,0"/>
-                    <StackPanel Grid.Column="1">
+                              VerticalAlignment="Center" Margin="0,0,8,0" Click="MediaTick_Click"/>
+                    <Border Grid.Column="1" Width="40" Height="40" CornerRadius="4" Background="#26282C" Margin="0,0,8,0">
+                        <Image Source="{Binding Thumbnail, Mode=OneWay}" Stretch="Uniform"/>
+                    </Border>
+                    <StackPanel Grid.Column="2" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Name}" Foreground="#F0F2F5" FontSize="12"
                                    TextTrimming="CharacterEllipsis"/>
                         <TextBlock Text="{Binding DateText}" Foreground="#9AA0A6" FontSize="10"/>
                     </StackPanel>
-                    <TextBlock Grid.Column="2" Text="{Binding SizeText}" Foreground="#9AA0A6" FontSize="10"
+                    <TextBlock Grid.Column="3" Text="{Binding SizeText}" Foreground="#9AA0A6" FontSize="10"
                                VerticalAlignment="Center"/>
                 </Grid>
             </Border>
@@ -373,6 +402,52 @@
                             </StackPanel>
                         </Border>
 
+                        <Border DockPanel.Dock="Top" Style="{StaticResource Card}">
+                            <Expander Header="Filing rules" Foreground="#9AA0A6" FontSize="11">
+                                <StackPanel Margin="0,6,0,0">
+                                    <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,6" TextWrapping="Wrap"
+                                               Text="Name, ending, sender → folder below Received. The first match wins; anything else goes to a dated folder. A paired phone can also send &quot;folder Invoices&quot;."/>
+                                    <ScrollViewer MaxHeight="130" VerticalScrollBarVisibility="Auto">
+                                        <ItemsControl x:Name="RuleList">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid Margin="0,0,0,4">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="3*"/>
+                                                            <ColumnDefinition Width="42"/>
+                                                            <ColumnDefinition Width="2*"/>
+                                                            <ColumnDefinition Width="3*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBox Grid.Column="0" Margin="0,0,4,0" ToolTip="Name contains this, or matches it with * and ?"
+                                                                 Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
+                                                                 LostFocus="Rule_LostFocus"/>
+                                                        <TextBox Grid.Column="1" Margin="0,0,4,0" ToolTip="Ending, for example pdf"
+                                                                 Text="{Binding Extension, UpdateSourceTrigger=PropertyChanged}"
+                                                                 LostFocus="Rule_LostFocus"/>
+                                                        <TextBox Grid.Column="2" Margin="0,0,4,0" ToolTip="Name of the sending device"
+                                                                 Text="{Binding Sender, UpdateSourceTrigger=PropertyChanged}"
+                                                                 LostFocus="Rule_LostFocus"/>
+                                                        <TextBox Grid.Column="3" Margin="0,0,4,0" ToolTip="Folder below Received, for example Invoices"
+                                                                 Text="{Binding Folder, UpdateSourceTrigger=PropertyChanged}"
+                                                                 LostFocus="Rule_LostFocus"/>
+                                                        <StackPanel Grid.Column="4" Orientation="Horizontal">
+                                                            <Button Style="{StaticResource IconButton}" Content="↑" Tag="{Binding}"
+                                                                    ToolTip="Try this rule earlier" Click="RuleUp_Click"/>
+                                                            <Button Style="{StaticResource IconButton}" Content="✕" Tag="{Binding}"
+                                                                    ToolTip="Remove this rule" Click="RemoveRule_Click"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </ScrollViewer>
+                                    <Button x:Name="AddRuleButton" Style="{StaticResource Ghost}" Content="Add rule"
+                                            HorizontalAlignment="Left" Click="AddRule_Click"/>
+                                </StackPanel>
+                            </Expander>
+                        </Border>
+
                         <TextBlock DockPanel.Dock="Top" Text="History" Style="{StaticResource SectionTitle}"/>
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
                             <StackPanel>
@@ -402,6 +477,16 @@
                                 <ProgressBar x:Name="PhoneProgress" Height="4" Margin="0,9,0,0"
                                              Visibility="Collapsed" Foreground="{StaticResource Accent}"
                                              Background="#3A3D42" BorderThickness="0"/>
+                                <Grid Margin="0,9,0,0" ToolTip="Once each time an iPhone is attached and unlocked: everything not imported yet">
+                                    <TextBlock Text="Import by itself when attached" Style="{StaticResource Muted}"
+                                               VerticalAlignment="Center"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <CheckBox x:Name="AutoPhotosSwitch" Content="Photos" Foreground="#9AA0A6" FontSize="11"
+                                                  Checked="AutoImport_Changed" Unchecked="AutoImport_Changed"/>
+                                        <CheckBox x:Name="AutoVideosSwitch" Content="Videos" Foreground="#9AA0A6" FontSize="11"
+                                                  Margin="10,0,0,0" Checked="AutoImport_Changed" Unchecked="AutoImport_Changed"/>
+                                    </StackPanel>
+                                </Grid>
                             </StackPanel>
                         </Border>
 
@@ -418,6 +503,15 @@
                                     HorizontalAlignment="Right" Click="Import_Click" IsEnabled="False"/>
                         </Grid>
 
+                        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+                            <TextBlock Text="From" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <ComboBox x:Name="FromMonthBox" Width="100" DisplayMemberPath="Label"
+                                      SelectionChanged="Month_Changed"/>
+                            <TextBlock Text="to" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="8,0,6,0"/>
+                            <ComboBox x:Name="ToMonthBox" Width="100" DisplayMemberPath="Label"
+                                      SelectionChanged="Month_Changed"/>
+                        </StackPanel>
+
                         <TabControl x:Name="MediaTabs" Background="Transparent" BorderThickness="0">
                             <TabControl.Template>
                                 <ControlTemplate TargetType="TabControl">
@@ -430,14 +524,12 @@
                             </TabControl.Template>
 
                             <TabItem x:Name="PhotosTab" Header="Photos">
-                                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                    <ItemsControl x:Name="PhotoList" ItemTemplate="{DynamicResource MediaRow}"/>
-                                </ScrollViewer>
+                                <ItemsControl x:Name="PhotoList" Style="{StaticResource LazyList}"
+                                              ItemTemplate="{DynamicResource MediaRow}"/>
                             </TabItem>
                             <TabItem x:Name="VideosTab" Header="Videos">
-                                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                    <ItemsControl x:Name="VideoList" ItemTemplate="{DynamicResource MediaRow}"/>
-                                </ScrollViewer>
+                                <ItemsControl x:Name="VideoList" Style="{StaticResource LazyList}"
+                                              ItemTemplate="{DynamicResource MediaRow}"/>
                             </TabItem>
                         </TabControl>
                     </DockPanel>
@@ -535,6 +627,41 @@
                                 </ItemsControl>
                                 <TextBlock x:Name="NoScriptsText" Style="{StaticResource Muted}"
                                            Text="No scripts yet — drop .ps1, .py or .bat files into the Scripts folder"/>
+
+                                <Expander Header="Last runs" Foreground="#9AA0A6" FontSize="11" Margin="0,10,0,0"
+                                          IsExpanded="True">
+                                    <StackPanel Margin="0,6,0,0">
+                                        <ItemsControl x:Name="RunList">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid Margin="0,0,0,6">
+                                                        <Expander Foreground="#9AA0A6">
+                                                            <Expander.Header>
+                                                                <StackPanel Margin="0,0,60,0">
+                                                                    <TextBlock Text="{Binding Title}" Foreground="#F0F2F5"
+                                                                               TextTrimming="CharacterEllipsis"/>
+                                                                    <TextBlock Text="{Binding Detail}" FontSize="10"/>
+                                                                </StackPanel>
+                                                            </Expander.Header>
+                                                            <TextBox Text="{Binding Output, Mode=OneWay}"
+                                                                     IsReadOnly="True" Background="#26282C"
+                                                                     Foreground="#9AA0A6" FontFamily="Consolas"
+                                                                     FontSize="10" BorderThickness="0" Padding="7,5"
+                                                                     TextWrapping="Wrap" MaxHeight="160"
+                                                                     VerticalScrollBarVisibility="Auto"
+                                                                     Margin="0,4,0,0"/>
+                                                        </Expander>
+                                                        <Button Content="Stop" Style="{StaticResource Ghost}" Tag="{Binding}"
+                                                                HorizontalAlignment="Right" VerticalAlignment="Top"
+                                                                Visibility="{Binding IsRunning, Converter={StaticResource VisibleIf}}"
+                                                                Click="StopRun_Click"/>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <TextBlock x:Name="NoRunsText" Style="{StaticResource Muted}" Text="Nothing has run yet"/>
+                                    </StackPanel>
+                                </Expander>
 
                                 <Expander Header="Paired devices" Foreground="#9AA0A6" FontSize="11" Margin="0,10,0,0">
                                     <StackPanel Margin="0,6,0,0">

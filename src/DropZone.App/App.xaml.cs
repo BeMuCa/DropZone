@@ -59,6 +59,10 @@ public partial class App : Application
             _startupError = ex.Message;
         }
 
+        _service.AutoImport.Finished += result => Dispatcher.BeginInvoke(() =>
+            _tray?.ShowNotification("DropZone", result));
+        _service.AutoImport.Start();
+
         // The MCP server drives this instance through here, so an agent works the same DropZone
         // the user sees rather than a second copy fighting it for the port.
         _ipc = new IpcServer(_service);

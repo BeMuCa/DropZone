@@ -59,6 +59,7 @@ public sealed class PhoneImporter(IPhoneSource source, IImportLedger ledger)
 
                         ledger.MarkImported(entry.Item.Path);
                         copied++;
+                        SaveSoFar();
 
                         // Sizes are unknown before the copy — asking the phone costs a round-trip
                         // each — so measure what actually landed on disk.
@@ -83,6 +84,13 @@ public sealed class PhoneImporter(IPhoneSource source, IImportLedger ledger)
 
             return new ImportResult(copied, plan.Skipped.Count, failed, bytes, errors);
         }, cancellationToken);
+    }
+
+    /// <summary>Quitting ends the process in the middle of a copy; what is saved is not copied again.</summary>
+    void SaveSoFar()
+    {
+        try { ledger.Save(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* the last save tells */ }
     }
 
     /// <summary>
@@ -139,27 +147,49 @@ public interface IImportLedger
     void Save();
 }
 
-/// <summary>Remembers imported MTP paths in a plain text file so re-imports skip what is already on disk.</summary>
+/// <summary>
+/// Remembers imported MTP paths in a plain text file so re-imports skip what is already on disk. It only
+/// ever appends: the MCP server and the tray app may import into the same file, and a crash loses nothing.
+/// </summary>
 public sealed class FileImportLedger : IImportLedger
 {
     readonly string _path;
     readonly HashSet<string> _seen;
+    readonly List<string> _unsaved = [];
 
     public FileImportLedger(string path)
     {
         _path = path;
         _seen = File.Exists(path)
-            ? new HashSet<string>(File.ReadAllLines(path), StringComparer.OrdinalIgnoreCase)
+            ? new HashSet<string>(Shared(() => File.ReadAllLines(path)), StringComparer.OrdinalIgnoreCase)
             : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     }
 
     public IReadOnlyCollection<string> AlreadyImported() => _seen;
 
-    public void MarkImported(string mtpPath) => _seen.Add(mtpPath);
+    public void MarkImported(string mtpPath)
+    {
+        if (_seen.Add(mtpPath)) _unsaved.Add(mtpPath);
+    }
 
     public void Save()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        File.WriteAllLines(_path, _seen);
+        Shared(() =>
+        {
+            File.AppendAllLines(_path, _unsaved);
+            return true;
+        });
+        _unsaved.Clear();
+    }
+
+    /// <summary>The other program holds the file for a moment only.</summary>
+    static T Shared<T>(Func<T> access)
+    {
+        for (var tries = 0; ; tries++)
+        {
+            try { return access(); }
+            catch (IOException) when (tries < 10) { Thread.Sleep(30); }
+        }
     }
 }
