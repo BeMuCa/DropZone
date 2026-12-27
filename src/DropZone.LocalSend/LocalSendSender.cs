@@ -16,6 +16,13 @@ public class SendRejectedException(string reason) : Exception(reason);
 public sealed class PinRequiredException(bool wrongPin)
     : SendRejectedException(wrongPin ? "Wrong PIN." : "The other device asks for a PIN.");
 
+public sealed record SendResult(IReadOnlyList<(string Path, string Name)> Sent, int Offered)
+{
+    public bool Complete => Sent.Count == Offered;
+
+    public override string ToString() => Complete ? $"{Offered} file(s)" : $"{Sent.Count} of {Offered} file(s)";
+}
+
 /// <summary>The one refusal that is worth another try.</summary>
 public sealed class PeerBusyException() : SendRejectedException("The other device is busy with another transfer.");
 
@@ -25,7 +32,8 @@ public sealed class PeerBusyException() : SendRejectedException("The other devic
 public sealed class LocalSendSender(DeviceInfo self, X509Certificate2 identity)
 {
     /// <summary>Sends files and whole folders. A folder keeps its structure on the other side.</summary>
-    public async Task SendAsync(
+    /// <returns>What the other device took, which may be less than it was offered.</returns>
+    public async Task<SendResult> SendAsync(
         Peer peer,
         IReadOnlyList<string> paths,
         IProgress<SendProgress>? progress = null,
@@ -51,10 +59,13 @@ public sealed class LocalSendSender(DeviceInfo self, X509Certificate2 identity)
         using var http = PeerHttp.Create(identity, peer.Fingerprint, Timeout.InfiniteTimeSpan);
 
         var session = await PrepareAsync(http, peer, files, pin, cancellationToken);
-        if (session is null) return;
+        if (session is null) throw NothingTaken();
+
+        var taken = outgoing.Where((_, i) => session.Files.ContainsKey(i.ToString())).ToList();
 
         try
         {
+            if (taken.Count == 0) throw NothingTaken();
             await UploadAsync(http, peer, session, outgoing, files, progress, cancellationToken);
         }
         catch (Exception)
@@ -63,7 +74,11 @@ public sealed class LocalSendSender(DeviceInfo self, X509Certificate2 identity)
             await CancelAsync(http, peer, session.SessionId);
             throw;
         }
+
+        return new SendResult(taken, outgoing.Count);
     }
+
+    static SendRejectedException NothingTaken() => new("The other device took none of the files.");
 
     /// <summary>
     /// Sends text the way LocalSend does: the text itself travels as the file's preview, which the

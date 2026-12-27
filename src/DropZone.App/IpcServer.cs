@@ -148,9 +148,9 @@ public sealed class IpcServer(TransferService service) : IDisposable
                 var missing = paths.Where(p => !Path.Exists(p)).ToList();
                 if (missing.Count > 0) return new IpcResponse(false, $"Not found: {string.Join(", ", missing)}");
 
-                await service.SendAsync(peer, paths, null, pin: request.Argument("pin"));
+                var result = await service.SendAsync(peer, paths, null, pin: request.Argument("pin"));
 
-                return new IpcResponse(true, $"Sent {paths.Length} file(s) to {peer.Alias} ({peer.Address}).");
+                return new IpcResponse(true, $"Sent {result} to {peer.Alias} ({peer.Address}).");
             }
 
             case "send_text":

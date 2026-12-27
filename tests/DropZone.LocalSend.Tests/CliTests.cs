@@ -3,6 +3,10 @@ using System.Text.Json;
 using DropZone.Cli;
 using DropZone.LocalSend;
 using DropZone.Mtp;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 
 namespace DropZone.LocalSend.Tests;
 
@@ -10,12 +14,15 @@ public sealed class CliTests : IAsyncLifetime
 {
     sealed class Phone(params MtpItem[] items) : IPhoneSource
     {
+        public int Unread { get; init; }
+
         public PhoneStatus Status() => items.Length > 0 ? new(true, true, "Phone \"1\"") : PhoneStatus.Absent;
 
         public void Scan(Action<MtpItem> onItem, IProgress<ScanProgress>? progress, CancellationToken ct)
         {
             progress?.Report(new ScanProgress("Scanning", 0, 1, 0));
             foreach (var item in items) onItem(item);
+            progress?.Report(new ScanProgress("done", 1, 1, items.Length, Unread));
         }
 
         public void CopyTo(MtpItem item, string destinationFile, CancellationToken ct = default) { }
@@ -138,6 +145,7 @@ public sealed class CliTests : IAsyncLifetime
     [InlineData("scan", "extra")]
     [InlineData("discover", "--seconds", "0")]
     [InlineData("discover", "--seconds")]
+    [InlineData("text", "someone", "hi", "--seconds", "5")]
     [InlineData("text", "someone", "hi", "--pin")]
     [InlineData("send", "someone", "x", "--json")]
     [InlineData("scan", "--pin", "1")]
@@ -165,6 +173,52 @@ public sealed class CliTests : IAsyncLifetime
         Assert.Equal(1, await Run("send", "Living room", Path.Combine(_root, "none.txt")));
         Assert.Contains("Not found", _error.ToString());
         Assert.False(Directory.Exists(Path.Combine(_root, "in")));
+    }
+
+    [Fact]
+    public async Task An_import_exits_1_without_a_phone_or_with_folders_it_could_not_read()
+    {
+        var photo = new MtpItem(@"\x\a.HEIC", "a.HEIC", 0, new DateTime(2025, 8, 1));
+
+        Assert.Equal(1, await Run("import", Path.Combine(_root, "photos")));
+        Assert.Equal(1, await Run(new Phone(photo) { Unread = 2 }, "import", Path.Combine(_root, "photos")));
+        Assert.Contains("2 folder(s) could not be read", _error.ToString());
+    }
+
+    [Fact]
+    public async Task What_the_other_device_did_not_take_is_not_counted()
+    {
+        File.WriteAllText(Path.Combine(_root, "a.txt"), "a");
+        File.WriteAllText(Path.Combine(_root, "b.txt"), "b");
+        string[] taken = ["1"];
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = Path.GetTempPath() });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        await using var picky = builder.Build();
+        picky.MapPost(LocalSendProtocol.PrepareUploadPath, () => Results.Json(
+            new PrepareUploadResponse { SessionId = "s", Files = taken.ToDictionary(id => id, _ => "token") }, LocalSendJson.Options));
+        picky.MapPost(LocalSendProtocol.UploadPath, () => Results.Ok());
+        await picky.StartAsync();
+        _there = _there with { Alias = "Picky", Port = new Uri(picky.Urls.Single()).Port, Protocol = "http" };
+
+        Assert.Equal(1, await Run("send", "Picky", Path.Combine(_root, "a.txt"), Path.Combine(_root, "b.txt")));
+        Assert.Contains("Sent 1 of 2 file(s) to Picky", _output.ToString());
+
+        taken = [];
+        Assert.Equal(1, await Run("send", "Picky", Path.Combine(_root, "a.txt")));
+        Assert.Contains("took none of the files", _error.ToString());
+    }
+
+    [Fact]
+    public void A_name_that_fits_several_devices_is_refused_and_an_alias_goes_first()
+    {
+        Peer Named(string alias, string print) => _there with { Alias = alias, Fingerprint = print };
+        Peer[] peers = [Named("x", "ada1"), Named("Ada", "b1"), Named("iPhone", "c1"), Named("iPhone", "c2")];
+
+        Assert.Equal("b1", peers.Find("ada")!.Fingerprint);
+        Assert.Equal("c2", peers.Find("c2")!.Fingerprint);
+        Assert.Throws<InvalidOperationException>(() => peers.Find("iphone"));
+        Assert.Throws<InvalidOperationException>(() => peers.Find("c"));
     }
 
     [Fact]

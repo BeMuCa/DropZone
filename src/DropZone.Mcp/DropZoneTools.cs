@@ -163,7 +163,8 @@ public static class DropZoneTools
 
         try
         {
-            await new LocalSendSender(Self(), Identity).SendAsync(match.Peer, paths, null, cancellationToken, pin);
+            var result = await new LocalSendSender(Self(), Identity).SendAsync(match.Peer, paths, null, cancellationToken, pin);
+            return $"Sent {result} to {match.Peer.Alias} ({match.Peer.Address}).";
         }
         catch (SendRejectedException ex)
         {
@@ -173,8 +174,6 @@ public static class DropZoneTools
         {
             return $"Could not reach {match.Peer.Alias} at {match.Peer.BaseUrl}: {ex.Message}";
         }
-
-        return $"Sent {paths.Length} file(s) to {match.Peer.Alias} ({match.Peer.Address}).";
     }
 
     [McpServerTool(Name = "send_text")]
@@ -372,9 +371,14 @@ public static class DropZoneTools
     {
         var (peers, bindFailure) = await FindPeersAsync(3, cancellationToken);
 
-        var match = peers.Find(key);
-
-        if (match is not null) return (match, null);
+        try
+        {
+            if (peers.Find(key) is { } match) return (match, null);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return (null, ex.Message);
+        }
 
         return (null, peers.Count == 0
             ? "No peers answered, so there is nobody to send to." +

@@ -352,11 +352,11 @@ public sealed class TransferService : IAsyncDisposable
         return peer;
     }
 
-    public async Task SendAsync(
+    public async Task<SendResult> SendAsync(
         Peer peer, IReadOnlyList<string> paths, IProgress<SendProgress>? progress,
         CancellationToken cancellationToken = default, string? pin = null)
     {
-        await new LocalSendSender(_self, _certificate).SendAsync(peer, paths, progress, cancellationToken, pin);
+        var result = await new LocalSendSender(_self, _certificate).SendAsync(peer, paths, progress, cancellationToken, pin);
 
         History.Add(new TransferEntry
         {
@@ -365,11 +365,12 @@ public sealed class TransferService : IAsyncDisposable
             PeerKind = PeerKind.Unknown,
             When = DateTime.Now,
             Folder = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(paths[0])),
-            Files = LocalSendSender.Expand(paths)
+            Files = result.Sent
                 .Select(f => new TransferFile(f.Name, f.Path, new FileInfo(f.Path).Length)).ToList()
         });
 
         HistoryChanged?.Invoke();
+        return result;
     }
 
     /// <summary>Sends a plain text message — this is how a script is triggered on another device.</summary>

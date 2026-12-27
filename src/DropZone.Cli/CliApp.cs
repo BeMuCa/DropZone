@@ -39,7 +39,7 @@ public sealed class CliApp(
 
     sealed class UsageException(string message) : Exception(message);
 
-    sealed record Options(List<string> Words, bool AsJson, string? Pin, int Seconds);
+    sealed record Options(List<string> Words, bool AsJson, string? Pin, int? Seconds);
 
     public async Task<int> RunAsync(string[] args, CancellationToken cancellationToken = default)
     {
@@ -53,6 +53,9 @@ public sealed class CliApp(
                 throw new UsageException("--json works with status, scan and discover.");
             if (options.Pin is not null && command is not ("send" or "text"))
                 throw new UsageException("--pin works with send and text.");
+
+            if (options.Seconds is not null && command != "discover")
+                throw new UsageException("--seconds works with discover.");
 
             return (command, words.Count) switch
             {
@@ -73,7 +76,7 @@ public sealed class CliApp(
         }
         catch (OperationCanceledException)
         {
-            error.WriteLine("Cancelled.");
+            error.WriteLine(cancellationToken.IsCancellationRequested ? "Cancelled." : "The other device did not answer in time.");
             return 1;
         }
         catch (PinRequiredException ex)
@@ -93,7 +96,7 @@ public sealed class CliApp(
         var words = new List<string>();
         var asJson = false;
         string? pin = null;
-        var seconds = 3;
+        int? seconds = null;
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -108,7 +111,8 @@ public sealed class CliApp(
                 case "--pin" when i + 1 < args.Length:
                     pin = args[++i];
                     break;
-                case "--seconds" when i + 1 < args.Length && int.TryParse(args[i + 1], out seconds) && seconds is >= 1 and <= 30:
+                case "--seconds" when i + 1 < args.Length && int.TryParse(args[i + 1], out var given) && given is >= 1 and <= 30:
+                    seconds = given;
                     i++;
                     break;
                 case "--seconds":
@@ -144,10 +148,8 @@ public sealed class CliApp(
 
     int Scan(bool asJson, CancellationToken cancellationToken)
     {
-        var scanned = phone.EnumerateMedia(
-            new Progress<ScanProgress>(p => error.WriteLine(
-                $"  {p.Stage} — {p.FilesFound} found ({p.FoldersDone}/{p.FoldersTotal})")),
-            cancellationToken);
+        var walk = new Walk(error);
+        var scanned = phone.EnumerateMedia(walk, cancellationToken);
 
         if (asJson)
         {
@@ -165,7 +167,7 @@ public sealed class CliApp(
             if (scanned.Count > 10) output.WriteLine($"  … and {scanned.Count - 10} more");
         }
 
-        return scanned.Count > 0 ? 0 : 1;
+        return walk.SawEverything() && scanned.Count > 0 ? 0 : 1;
     }
 
     async Task<int> ImportAsync(List<string> words, CancellationToken cancellationToken)
@@ -180,7 +182,8 @@ public sealed class CliApp(
         output.WriteLine($"importing into {destination}{(limit > 0 ? $" (newest {limit})" : "")}");
 
         var ledger = new FileImportLedger(Path.Combine(destination, ".dropzone-ledger.txt"));
-        var picked = phone.EnumerateNewest(new MediaFilter(), limit, cancellationToken: cancellationToken);
+        var walk = new Walk(error);
+        var picked = phone.EnumerateNewest(new MediaFilter(), limit, walk, cancellationToken);
         output.WriteLine($"  selected {picked.Count} file(s)");
 
         var result = await new PhoneImporter(phone, ledger).ImportAsync(
@@ -188,7 +191,25 @@ public sealed class CliApp(
 
         output.WriteLine($"copied={result.Copied} skipped={result.Skipped} failed={result.Failed} bytes={result.BytesCopied:N0}");
         foreach (var problem in result.Errors.Take(10)) error.WriteLine($"  error: {problem}");
-        return result.Failed == 0 ? 0 : 1;
+        return walk.SawEverything() && picked.Count > 0 && result.Failed == 0 ? 0 : 1;
+    }
+
+    /// <summary>Shows how a scan goes and remembers whether the phone hid something, as it does when it locks.</summary>
+    sealed class Walk(TextWriter error) : IProgress<ScanProgress>
+    {
+        int _unread;
+
+        public void Report(ScanProgress p)
+        {
+            _unread = p.FoldersUnread;
+            error.WriteLine($"  {p.Stage} — {p.FilesFound} found ({p.FoldersDone}/{p.FoldersTotal})");
+        }
+
+        public bool SawEverything()
+        {
+            if (_unread > 0) error.WriteLine($"{_unread} folder(s) could not be read. Is the phone locked?");
+            return _unread == 0;
+        }
     }
 
     Task<(IReadOnlyList<Peer> Peers, string? BindFailure)> FindPeersAsync(int seconds, CancellationToken cancellationToken)
@@ -201,7 +222,7 @@ public sealed class CliApp(
 
     async Task<int> DiscoverAsync(Options options, CancellationToken cancellationToken)
     {
-        var (peers, _) = await FindPeersAsync(options.Seconds, cancellationToken);
+        var (peers, _) = await FindPeersAsync(options.Seconds ?? 3, cancellationToken);
 
         if (options.AsJson)
             WriteJson(peers.Select(p => new { p.Alias, Address = p.Address.ToString(), p.Port, p.Protocol, p.Fingerprint }));
@@ -242,10 +263,10 @@ public sealed class CliApp(
 
         var peer = await ResolveAsync(key, cancellationToken);
         var (self, identity) = whoWeAre();
-        await new LocalSendSender(self, identity).SendAsync(peer, paths, null, cancellationToken, pin);
+        var result = await new LocalSendSender(self, identity).SendAsync(peer, paths, null, cancellationToken, pin);
 
-        output.WriteLine($"Sent {LocalSendSender.Expand(paths).Count} file(s) to {peer.Alias} ({peer.Address}).");
-        return 0;
+        output.WriteLine($"Sent {result} to {peer.Alias} ({peer.Address}).");
+        return result.Complete ? 0 : 1;
     }
 
     async Task<int> TextAsync(string key, string message, string? pin, CancellationToken cancellationToken)
