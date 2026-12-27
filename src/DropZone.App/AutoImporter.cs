@@ -148,10 +148,6 @@ public sealed class AutoImporter(IPhoneSource source, Settings settings, PhoneGa
                     ? $"{phone}: nothing new to import"
                     : $"{phone}: {copied} new file(s) imported, {Human.Bytes(done.BytesCopied)}", true);
         }
-        catch (Exception) when (import.IsCancellationRequested)
-        {
-            return ($"{phone}: import stopped", true);
-        }
         catch (Exception ex)
         {
             missing = ex.Message;
@@ -161,7 +157,7 @@ public sealed class AutoImporter(IPhoneSource source, Settings settings, PhoneGa
             _import = null;
         }
 
-        // Stop during the last copy ends no differently from Stop before it.
+        // Asked here, not in a catch: Stop during the last copy throws nothing.
         if (import.IsCancellationRequested) return ($"{phone}: import stopped", true);
 
         if (copied > 0)
