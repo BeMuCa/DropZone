@@ -51,7 +51,7 @@ public partial class PopupWindow : Window
         ScriptList.ItemsSource = _scripts;
         RunList.ItemsSource = _runs;
         RuleList.ItemsSource = _rules;
-        foreach (var rule in service.Settings.FilingRules) _rules.Add(rule);
+        foreach (var rule in service.Settings.FilingRules) _rules.Add(rule.Copy());
         InterpreterList.ItemsSource = _interpreters;
 
         _runTimer.Tick += (_, _) => RefreshRuns();
@@ -424,7 +424,7 @@ public partial class PopupWindow : Window
 
     void SaveRules()
     {
-        _service.Settings.FilingRules = _rules.ToList();
+        _service.Settings.FilingRules = _rules.Select(r => r.Copy()).ToList();
         _service.Settings.Save();
 
         var wrong = _rules.FirstOrDefault(r =>

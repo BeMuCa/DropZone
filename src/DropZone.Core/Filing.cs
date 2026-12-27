@@ -16,18 +16,23 @@ public sealed class FilingRule
     public string Sender { get; set; } = "";
     public string Folder { get; set; } = "";
 
+    public FilingRule Copy() => (FilingRule)MemberwiseClone();
+
     bool Matches(string fileName, string sender)
     {
-        var name = fileName[(fileName.LastIndexOfAny(['/', '\\']) + 1)..];
-        var (wantedName, wantedExtension, wantedSender) = (Name.Trim(), Extension.Trim().TrimStart('*').TrimStart('.'), Sender.Trim());
+        var name = Plain(fileName[(fileName.LastIndexOfAny(['/', '\\']) + 1)..]);
+        var (wantedName, wantedExtension, wantedSender) = (Plain(Name), Plain(Extension).TrimStart('*').TrimStart('.'), Plain(Sender));
 
         // A row that is still being filled in must not swallow everything.
         if (Folder.Trim().Length == 0 || wantedName.Length + wantedExtension.Length + wantedSender.Length == 0) return false;
 
         return (wantedName.Length == 0 || NameMatches(name, wantedName)) &&
                (wantedExtension.Length == 0 || name.EndsWith("." + wantedExtension, StringComparison.OrdinalIgnoreCase)) &&
-               (wantedSender.Length == 0 || sender.Trim().Equals(wantedSender, StringComparison.OrdinalIgnoreCase));
+               (wantedSender.Length == 0 || Plain(sender).Equals(wantedSender, StringComparison.OrdinalIgnoreCase));
     }
+
+    /// <summary>Apple devices may send ä as a and two dots; Windows keyboards type one character.</summary>
+    static string Plain(string text) => text.Trim().Normalize();
 
     static bool NameMatches(string name, string pattern) =>
         pattern.AsSpan().IndexOfAny('*', '?') >= 0

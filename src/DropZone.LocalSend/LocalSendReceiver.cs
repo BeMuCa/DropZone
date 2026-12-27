@@ -18,7 +18,8 @@ public sealed record ReceivedFile(
     FileDto File, string SavedPath, string SessionId, DeviceInfo Sender, bool SenderVerified);
 
 public sealed record CompletedTransfer(
-    string SessionId, DeviceInfo Sender, IReadOnlyList<ReceivedFile> Files, string Folder, bool SenderVerified);
+    string SessionId, DeviceInfo Sender, IReadOnlyList<ReceivedFile> Files, string Folder, bool SenderVerified,
+    bool Interrupted = false);
 
 /// <summary>
 /// A text message sent from a peer. LocalSend carries it in the preview of a single text file.
@@ -273,7 +274,7 @@ public sealed class LocalSendReceiver : IAsyncDisposable
         foreach (var files in interrupted)
             TransferCompleted?.Invoke(new CompletedTransfer(
                 files[0].SessionId, files[0].Sender, files, FolderForSession(files[0].SessionId, files[0].Sender),
-                files[0].SenderVerified));
+                files[0].SenderVerified, Interrupted: true));
     }
 
     static async Task<T?> ReadAsync<T>(HttpContext ctx) where T : class

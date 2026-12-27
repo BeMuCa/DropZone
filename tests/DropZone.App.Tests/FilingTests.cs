@@ -31,6 +31,8 @@ public sealed class FilingTests : IDisposable
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
     }
 
+    bool _breaksOff;
+
     TransferEntry Receive(params string[] names) => ReceiveFrom("phone", true, names);
 
     TransferEntry ReceiveFrom(string device, bool verified, params string[] names)
@@ -46,7 +48,7 @@ public sealed class FilingTests : IDisposable
             return new ReceivedFile(new FileDto { Id = name, FileName = name, Size = 1 }, path, "s", sender, verified);
         }).ToList();
 
-        _filer.Take(new CompletedTransfer("s", sender, files, folder, verified));
+        _filer.Take(new CompletedTransfer("s", sender, files, folder, verified, _breaksOff));
         return Newest;
     }
 
@@ -124,6 +126,11 @@ public sealed class FilingTests : IDisposable
     }
 
     [Fact]
+    public void Both_ways_to_write_an_umlaut_are_the_same() =>
+        Assert.Equal("Contracts", FilingRule.FolderFor(
+            [Rule("Vertr\u00e4ge", "", "", "Contracts")], "Vertra\u0308ge.pdf", "phone"));
+
+    [Fact]
     public void Rules_file_each_file_and_the_history_knows_where()
     {
         _settings.FilingRules = [Rule("", "pdf", "", "Documents")];
@@ -181,8 +188,44 @@ public sealed class FilingTests : IDisposable
 
         Assert.Equal("2 file(s) moved to Contracts/2026", _filer.FileFor("print-phone", "Contracts/2026"));
         Assert.Equal(In("Contracts", "2026"), Newest.Folder);
-        Assert.Equal([In("Contracts")], Directory.GetDirectories(_settings.ReceivedFolder));
+        Assert.False(Directory.Exists(In("2026-01-01 12-00-00 phone")));
         Assert.Single(_history.Entries);
+    }
+
+    [Fact]
+    public void Folders_of_the_user_stay_even_when_empty()
+    {
+        _settings.FilingRules = [Rule("", "pdf", "", "Documents")];
+        Directory.CreateDirectory(In("Documents", "2027"));
+        Receive("a.pdf");
+
+        _filer.FileFor("print-phone", "Contracts");
+
+        Assert.True(Directory.Exists(In("Documents", "2027")));
+    }
+
+    [Fact]
+    public void A_file_that_is_there_already_keeps_its_name()
+    {
+        _settings.FilingRules = [Rule("", "pdf", "", "Documents")];
+        Receive("a.pdf");
+        Receive("a.pdf");
+
+        Assert.Equal("1 file(s) moved to Documents", _filer.FileFor("print-phone", "Documents"));
+        Assert.Equal(In("Documents", "a (2).pdf"), Newest.Files[0].Path);
+    }
+
+    [Fact]
+    public void A_transfer_that_broke_off_is_not_the_one_a_message_means()
+    {
+        Assert.StartsWith("your next transfer", _filer.FileFor("print-phone", "Invoices"));
+
+        _breaksOff = true;
+        Receive("half.pdf");
+        _breaksOff = false;
+        Assert.Contains("12-00-00", Newest.Folder);
+
+        Assert.Equal(In("Invoices"), Receive("half.pdf").Folder);
     }
 
     [Fact]

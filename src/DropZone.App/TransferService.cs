@@ -195,6 +195,8 @@ public sealed class TransferService : IAsyncDisposable
 
         if (FolderCommand.TryParse(message.Text, out var folder) && (IsPaired(message) || await PairAsync(message)))
         {
+            // Also into the history: "folder structure looks good" is a message that only looks like a command.
+            AddToHistory(message);
             _ = ReplyAsync(message, $"DropZone: {_filer.FileFor(message.Sender.Fingerprint, folder)}.");
             HistoryChanged?.Invoke();
             return;
@@ -204,13 +206,7 @@ public sealed class TransferService : IAsyncDisposable
 
         if (decision.Outcome == ScriptGateOutcome.NotACommand)
         {
-            History.Add(new TransferEntry
-            {
-                Direction = TransferDirection.Received,
-                PeerAlias = message.Sender.Alias,
-                PeerKind = PeerKindMapper.From(message.Sender.DeviceType),
-                Text = message.Text
-            });
+            AddToHistory(message);
             HistoryChanged?.Invoke();
             return;
         }
@@ -246,6 +242,14 @@ public sealed class TransferService : IAsyncDisposable
             _ = ReplyAsync(message, $"DropZone: {script.HowToCall} failed - {ex.Message}");
         }
     }
+
+    void AddToHistory(ReceivedText message) => History.Add(new TransferEntry
+    {
+        Direction = TransferDirection.Received,
+        PeerAlias = message.Sender.Alias,
+        PeerKind = PeerKindMapper.From(message.Sender.DeviceType),
+        Text = message.Text
+    });
 
     bool IsPaired(ReceivedText message) =>
         message.SenderVerified && Settings.IsPaired(message.Sender.Fingerprint);

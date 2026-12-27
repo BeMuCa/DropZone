@@ -148,7 +148,8 @@ public sealed class RemoteMessageTests : IAsyncLifetime
 
         Assert.Equal("DropZone: 1 file(s) moved to Contracts.", (await PhoneGets(1)).Single());
         Assert.True(File.Exists(Path.Combine(_service.Settings.ReceivedFolder, "Contracts", "contract.pdf")));
-        Assert.EndsWith("Contracts", _service.History.Entries.Single().Folder);
+        Assert.EndsWith("Contracts", _service.History.Entries.Single(e => e.Files.Count > 0).Folder);
+        Assert.Contains(_service.History.Entries, e => e.Text == "folder Contracts");
     }
 
     [Theory]
