@@ -117,6 +117,7 @@ public sealed class TransferService : IAsyncDisposable
                 ApproveTransfer = ApproveAsync
             };
 
+            receiver.TransferStarted += _filer.Started;
             receiver.TransferCompleted += OnTransferCompleted;
             receiver.TextReceived += OnTextReceived;
             receiver.PeerRegistered += peer => _discovery?.Observe(peer);
@@ -145,6 +146,7 @@ public sealed class TransferService : IAsyncDisposable
             var receiver = _receiver;
             _receiver = null;
             if (receiver is not null) await receiver.DisposeAsync();
+            _filer.ReceiverStopped();
         }
     }
 

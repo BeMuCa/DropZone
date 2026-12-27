@@ -17,6 +17,7 @@ namespace DropZone.LocalSend;
 public sealed record ReceivedFile(
     FileDto File, string SavedPath, string SessionId, DeviceInfo Sender, bool SenderVerified);
 
+/// <summary>A transfer that is over. An interrupted one holds what arrived before, which may be nothing.</summary>
 public sealed record CompletedTransfer(
     string SessionId, DeviceInfo Sender, IReadOnlyList<ReceivedFile> Files, string Folder, bool SenderVerified,
     bool Interrupted = false);
@@ -40,7 +41,7 @@ public sealed class LocalSendReceiver : IAsyncDisposable
     readonly X509Certificate2 _certificate;
     readonly SessionStore _sessions = new();
     readonly Lock _bufferGate = new();
-    readonly Dictionary<string, List<ReceivedFile>> _bySession = [];
+    readonly Dictionary<string, (ReceiveSession Session, List<ReceivedFile> Files)> _bySession = [];
     readonly ConcurrentDictionary<string, int> _wrongPins = new();
     int _deciding;
     WebApplication? _app;
@@ -60,6 +61,10 @@ public sealed class LocalSendReceiver : IAsyncDisposable
     public Func<string?> Pin { get; set; } = () => null;
 
     public event Action<ReceivedFile>? FileReceived;
+
+    /// <summary>A transfer was let in and starts arriving. TransferCompleted follows, at the latest when the next one starts.</summary>
+    public event Action<ReceiveSession>? TransferStarted;
+
     public event Action<CompletedTransfer>? TransferCompleted;
     public event Action<ReceivedText>? TextReceived;
     public event Action<PrepareUploadRequest>? TransferRequested;
@@ -156,7 +161,8 @@ public sealed class LocalSendReceiver : IAsyncDisposable
             {
                 var session = _sessions.Create(request.Files, RemoteAddress(ctx), request.Info, verified);
                 FinishInterrupted();
-                lock (_bufferGate) _bySession[session.SessionId] = [];
+                lock (_bufferGate) _bySession[session.SessionId] = (session, []);
+                TransferStarted?.Invoke(session);
 
                 return Results.Json(
                     new PrepareUploadResponse
@@ -210,7 +216,7 @@ public sealed class LocalSendReceiver : IAsyncDisposable
 
             lock (_bufferGate)
             {
-                if (_bySession.TryGetValue(sessionId, out var list)) list.Add(received);
+                if (_bySession.TryGetValue(sessionId, out var open)) open.Files.Add(received);
             }
 
             if (_sessions.MarkReceived(sessionId, fileId) is { } finished)
@@ -219,7 +225,7 @@ public sealed class LocalSendReceiver : IAsyncDisposable
                 lock (_bufferGate)
                 {
                     _bySession.Remove(sessionId, out var buffered);
-                    files = buffered ?? [];
+                    files = buffered.Files ?? [];
                 }
 
                 TransferCompleted?.Invoke(new CompletedTransfer(
@@ -263,18 +269,18 @@ public sealed class LocalSendReceiver : IAsyncDisposable
     /// </summary>
     void FinishInterrupted(string? sessionId = null)
     {
-        List<List<ReceivedFile>> interrupted;
+        List<(ReceiveSession Session, List<ReceivedFile> Files)> interrupted;
         lock (_bufferGate)
         {
             var ids = _bySession.Keys.Where(id => sessionId is null || id == sessionId).ToList();
-            interrupted = ids.Select(id => _bySession[id]).Where(files => files.Count > 0).ToList();
+            interrupted = ids.Select(id => _bySession[id]).ToList();
             foreach (var id in ids) _bySession.Remove(id);
         }
 
-        foreach (var files in interrupted)
+        foreach (var (session, files) in interrupted)
             TransferCompleted?.Invoke(new CompletedTransfer(
-                files[0].SessionId, files[0].Sender, files, FolderForSession(files[0].SessionId, files[0].Sender),
-                files[0].SenderVerified, Interrupted: true));
+                session.SessionId, session.Sender, files, FolderForSession(session.SessionId, session.Sender),
+                session.SenderVerified, Interrupted: true));
     }
 
     static async Task<T?> ReadAsync<T>(HttpContext ctx) where T : class

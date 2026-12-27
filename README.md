@@ -117,8 +117,9 @@ Every transfer lands in a dated folder below `Received`, unless you say otherwis
 - **Filing rules** on the Receive tab: part of the name (or a pattern such as `INV-*`), an ending
   and a sender, and the folder for files that match all fields you filled in. The first matching
   rule wins. Each file is looked at on its own; files from a sent folder keep their subfolders.
-- **From the phone:** send the message `folder Invoices`. It moves the last transfer that
-  device completed, if that was in the last 10 minutes, or else files its next one there. It
+- **From the phone:** send the message `folder Invoices`. It means the transfer that device is
+  sending right now; if there is none, the last one it completed, if that was in the last
+  10 minutes; or else its next one. It
   overrides the rules and works only for a **paired** device; the first time, DropZone asks you.
 
 Folders are always below `Received`; `Invoices/2026` is fine; `..`, drive letters, Windows

@@ -290,6 +290,50 @@ public sealed class FilingTests : IDisposable
         Assert.Equal(In("Invoices"), Receive("half.pdf").Folder);
     }
 
+    ReceiveSession Starts(string device, bool verified = true, string id = "s") => new(
+        id, "", new DeviceInfo { Alias = device, Fingerprint = $"print-{device}" },
+        new Dictionary<string, FileDto>(), new Dictionary<string, string>(), verified);
+
+    [Fact]
+    public void During_a_transfer_a_message_means_that_one()
+    {
+        var before = Receive("before.pdf");
+        _filer.Started(Starts("phone"));
+
+        Assert.Equal("the transfer that is still arriving goes to Invoices", _filer.FileFor("print-phone", "Invoices"));
+        Assert.True(File.Exists(before.Files[0].Path));
+        Assert.Equal(In("Invoices"), Receive("during.pdf").Folder);
+
+        Assert.Equal("1 file(s) moved to Contracts", _filer.FileFor("print-phone", "Contracts"));
+        Assert.True(File.Exists(In("Contracts", "during.pdf")));
+        Assert.True(File.Exists(before.Files[0].Path));
+    }
+
+    [Fact]
+    public void Only_a_proven_transfer_of_the_same_device_that_still_runs_is_meant()
+    {
+        Receive("before.pdf");
+        _filer.Started(Starts("laptop"));
+        _filer.Started(Starts("phone", verified: false));
+        Assert.StartsWith("1 file(s) moved", _filer.FileFor("print-phone", "One"));
+
+        _filer.Started(Starts("phone"));
+        _breaksOff = true;
+        Receive(); // cancelled before anything arrived
+        Assert.StartsWith("1 file(s) moved", _filer.FileFor("print-phone", "Two"));
+
+        _filer.Started(Starts("phone"));
+        _filer.ReceiverStopped();
+        Assert.StartsWith("1 file(s) moved", _filer.FileFor("print-phone", "Three"));
+
+        // The end of an earlier transfer may be noticed only after the next one has started.
+        _filer.Started(Starts("phone", id: "newer"));
+        Receive("half.pdf");
+        Assert.StartsWith("the transfer that is still", _filer.FileFor("print-phone", "Four"));
+        Assert.Single(Newest.Files);
+        Assert.False(Directory.Exists(In("Four")));
+    }
+
     [Fact]
     public void Without_a_recent_transfer_the_next_one_goes_there_once()
     {
