@@ -193,9 +193,12 @@ public sealed class IpcServer(TransferService service) : IDisposable
                 if (script is null) return new IpcResponse(false, $"No script called \"{name}\".");
 
                 var arguments = request.Argument("arguments");
-                service.Scripts.Run(script, arguments);
+                var run = service.Scripts.Run(script, arguments);
+                await run.WaitAsync(int.TryParse(request.Argument("seconds"), out var wait) ? wait : 0, token);
 
-                return new IpcResponse(true, $"Started: {service.Scripts.CommandLineFor(script, arguments)}");
+                return new IpcResponse(true,
+                    $"Started: {service.Scripts.CommandLineFor(script, arguments)}\n" +
+                    ScriptReport.Of(run, LocalSendProtocol.MaxMessageBytes));
             }
 
             case "remote_scripts":

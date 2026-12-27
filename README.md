@@ -81,6 +81,9 @@ That is the whole command — no prefix needed. `run Timer 5` also works if you 
 Scripts tab shows the exact text to send for each script, so you never have to open the file
 to find out.
 
+When the script has ended, a second message follows with its exit code and the end of its output,
+as much as fits into one message (8 KB).
+
 Send **`help`** and DropZone texts back the list of everything you are allowed to start.
 
 ### What may run
@@ -149,7 +152,7 @@ If Claude runs inside WSL, point it at the same file through the drive mount ins
 | `transfer_history` | the transfers the tray app has recorded |
 | `list_scripts` | this PC's scripts, and which are ticked for remote start |
 | `create_script` | write a new script into the Scripts folder |
-| `run_script` | run one of this PC's scripts |
+| `run_script` | run one of this PC's scripts, wait up to `wait_seconds` for it and return exit code and output |
 | `list_remote_scripts` | ask another device what it will let this PC start |
 | `run_remote_script` | start a script on another device |
 

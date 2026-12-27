@@ -44,6 +44,9 @@ public sealed class ScriptRun
     /// <summary>Finishes when the script has ended, however it ended. Never fails.</summary>
     public Task Completion { get; }
 
+    /// <summary>Ended from here rather than by itself.</summary>
+    public bool Stopped => _stopped;
+
     public bool IsRunning => !Completion.IsCompleted;
 
     /// <summary>The end of what the script wrote to stdout and stderr, in the order it arrived.</summary>
@@ -54,6 +57,10 @@ public sealed class ScriptRun
         : _stopped ? "stopped"
         : ExitCode == 0 ? "finished"
         : $"failed, exit code {ExitCode}";
+
+    /// <summary>Returns when the script has ended or the seconds (at most 600) are up, whichever is first.</summary>
+    public async Task WaitAsync(int seconds, CancellationToken cancellationToken) =>
+        await Task.WhenAny(Completion, Task.Delay(TimeSpan.FromSeconds(Math.Clamp(seconds, 0, 600)), cancellationToken));
 
     /// <summary>Ends the script and everything it started. False when it had already ended, or could not be ended.</summary>
     public bool Stop()

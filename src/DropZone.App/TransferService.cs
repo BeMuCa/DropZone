@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.IO;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
@@ -24,8 +23,7 @@ public sealed class TransferService : IAsyncDisposable
     LocalSendReceiver? _receiver;
     PeerDiscovery? _discovery;
 
-    /// <summary>Questions sent to a peer, keyed by its address, waiting for the reply to come back.</summary>
-    readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _awaitingReply = new();
+    readonly PendingReplies _replies = new();
 
     public Settings Settings { get; }
     public TransferHistory History { get; }
@@ -199,14 +197,10 @@ public sealed class TransferService : IAsyncDisposable
         }
     }
 
-    async Task HandleTextAsync(ReceivedText message)
+    internal async Task HandleTextAsync(ReceivedText message)
     {
         // An answer to something we asked that device, not an instruction for us.
-        if (_awaitingReply.TryRemove(message.RemoteAddress, out var waiter))
-        {
-            waiter.TrySetResult(message.Text);
-            return;
-        }
+        if (_replies.TryAnswer(message.RemoteAddress, message.Text)) return;
 
         var decision = ScriptGate.Evaluate(message.Text, Settings.AllowRemoteScripts, Scripts, IsPaired(message));
 
@@ -244,9 +238,9 @@ public sealed class TransferService : IAsyncDisposable
         var script = decision.Script!;
         try
         {
-            Scripts.Run(script, decision.Arguments);
+            var run = Scripts.Run(script, decision.Arguments);
             ScriptInvoked?.Invoke(new ScriptInvocation(script.DisplayName, message.Sender.Alias, true, "Started"));
-            _ = ReplyAsync(message, $"DropZone: started {script.HowToCall}.");
+            _ = ReportAsync(message, run);
         }
         catch (Exception ex)
         {
@@ -283,12 +277,33 @@ public sealed class TransferService : IAsyncDisposable
 
     int _pairing;
 
+    /// <summary>
+    /// Tells the device that its script started, and later how it ended. A phone takes no message while
+    /// it still shows the last one, which is likely after a short script, so the second is repeated.
+    /// </summary>
+    async Task ReportAsync(ReceivedText message, ScriptRun run)
+    {
+        await ReplyAsync(message, $"DropZone: started {run.Script.HowToCall}.");
+        await run.Completion;
+
+        var report = ScriptReport.Of(run, LocalSendProtocol.MaxMessageBytes);
+        foreach (var pause in ReportRetries)
+        {
+            if (await ReplyAsync(message, report)) return;
+            await Task.Delay(pause);
+        }
+
+        await ReplyAsync(message, report);
+    }
+
+    static readonly TimeSpan[] ReportRetries = [.. new[] { 2, 5, 10, 20, 30 }.Select(s => TimeSpan.FromSeconds(s))];
+
     /// <summary>Answers the device that sent a command, using the address the request arrived on.</summary>
-    async Task ReplyAsync(ReceivedText message, string text)
+    async Task<bool> ReplyAsync(ReceivedText message, string text)
     {
         try
         {
-            if (!System.Net.IPAddress.TryParse(message.RemoteAddress, out var address)) return;
+            if (!System.Net.IPAddress.TryParse(message.RemoteAddress, out var address)) return false;
 
             var peer = new Peer(
                 message.Sender.Alias,
@@ -298,10 +313,12 @@ public sealed class TransferService : IAsyncDisposable
                 message.Sender.Protocol ?? "https");
 
             await SendTextAsync(peer, text, recordInHistory: false);
+            return true;
         }
         catch (Exception)
         {
             // A reply is a courtesy; failing to deliver it must not affect the command itself.
+            return false;
         }
     }
 
@@ -378,22 +395,8 @@ public sealed class TransferService : IAsyncDisposable
             throw new InvalidOperationException(
                 "Receiving is off, so the answer would never arrive. Turn receiving on first.");
 
-        var address = peer.Address.ToString();
-        var waiter = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _awaitingReply[address] = waiter;
-
-        try
-        {
-            await SendTextAsync(peer, text, recordInHistory: false);
-
-            return await Task.WhenAny(waiter.Task, Task.Delay(timeout)) == waiter.Task
-                ? await waiter.Task
-                : null;
-        }
-        finally
-        {
-            _awaitingReply.TryRemove(address, out _);
-        }
+        return await _replies.AskAsync(
+            peer.Address.ToString(), () => SendTextAsync(peer, text, recordInHistory: false), timeout);
     }
 
     public PhoneStatus PhoneStatus() => _phone.Status();

@@ -245,13 +245,14 @@ public static class DropZoneTools
     }
 
     [McpServerTool(Name = "run_script")]
-    [Description("Run one of this PC's scripts, optionally with arguments — the Run button on the Scripts tab.")]
+    [Description("Run one of this PC's scripts, optionally with arguments — the Run button on the Scripts tab. Returns its exit code and the end of its output, or what it printed so far if it is still running when the wait is over.")]
     public static async Task<string> RunScript(
         [Description("Script name, with or without its extension.")] string name,
         [Description("Arguments passed after the script path.")] string? arguments = null,
+        [Description("How many seconds to wait for the script to end, at most 600. Default 10; the script keeps running afterwards.")] int wait_seconds = 10,
         CancellationToken cancellationToken = default)
     {
-        var request = new Dictionary<string, string> { ["name"] = name };
+        var request = new Dictionary<string, string> { ["name"] = name, ["seconds"] = wait_seconds.ToString() };
         if (!string.IsNullOrWhiteSpace(arguments)) request["arguments"] = arguments;
 
         var answer = await AppBridge.AskAsync("run_script", request, cancellationToken);
@@ -265,16 +266,20 @@ public static class DropZoneTools
 
         if (script is null) return $"No script called \"{name}\" in {Config.ScriptsFolder}.";
 
+        ScriptRun run;
         try
         {
-            registry.Run(script, arguments);
+            run = registry.Run(script, arguments);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or Win32Exception)
         {
             return $"Could not start {script.Name}: {ex.Message}";
         }
 
-        return $"Started: {registry.CommandLineFor(script, arguments)}";
+        await run.WaitAsync(wait_seconds, cancellationToken);
+
+        return $"Started: {registry.CommandLineFor(script, arguments)}\n" +
+               ScriptReport.Of(run, LocalSendProtocol.MaxMessageBytes);
     }
 
     [McpServerTool(Name = "list_remote_scripts")]
@@ -290,7 +295,7 @@ public static class DropZoneTools
     }
 
     [McpServerTool(Name = "run_remote_script")]
-    [Description("Start a script on another device. It runs only if that device has ticked that script for remote start and has its master switch on.")]
+    [Description("Start a script on another device. The answer says whether it started; how it ended arrives later as a message in transfer_history. It runs only if that device has ticked that script for remote start and has its master switch on.")]
     public static async Task<string> RunRemoteScript(
         [Description("Alias or fingerprint of the other device.")] string peer,
         [Description("Script name as that device reports it.")] string name,
