@@ -28,6 +28,7 @@ public sealed class PeerDiscovery : IDisposable
     readonly PeerProbe _probe;
     readonly UdpClient _listener;
     readonly IPAddress _group;
+    readonly Func<IReadOnlyList<IPAddress>> _interfaces;
     readonly IPEndPoint _multicastEndpoint;
     readonly ConcurrentDictionary<string, Peer> _peers = new(StringComparer.OrdinalIgnoreCase);
     CancellationTokenSource? _cts;
@@ -44,19 +45,22 @@ public sealed class PeerDiscovery : IDisposable
 
     public bool CanListen => BindFailure is null;
 
-    public PeerDiscovery(DeviceInfo self, PeerProbe probe)
+    public PeerDiscovery(
+        DeviceInfo self, PeerProbe probe,
+        Func<IReadOnlyList<IPAddress>>? interfaces = null, int port = LocalSendProtocol.DefaultPort)
     {
+        _interfaces = interfaces ?? UsableInterfaceAddresses;
         _self = self;
         _probe = probe;
         _group = IPAddress.Parse(LocalSendProtocol.MulticastAddress);
-        _multicastEndpoint = new IPEndPoint(_group, LocalSendProtocol.DefaultPort);
+        _multicastEndpoint = new IPEndPoint(_group, port);
 
         _listener = new UdpClient(AddressFamily.InterNetwork);
         _listener.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
 
         try
         {
-            _listener.Client.Bind(new IPEndPoint(IPAddress.Any, LocalSendProtocol.DefaultPort));
+            _listener.Client.Bind(new IPEndPoint(IPAddress.Any, port));
             JoinedInterfaces = JoinOnEveryInterface();
         }
         catch (SocketException ex)
@@ -73,7 +77,7 @@ public sealed class PeerDiscovery : IDisposable
     {
         var joined = new List<IPAddress>();
 
-        foreach (var address in UsableInterfaceAddresses())
+        foreach (var address in _interfaces())
         {
             try
             {
@@ -129,7 +133,7 @@ public sealed class PeerDiscovery : IDisposable
 
         var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, LocalSendJson.Options);
 
-        foreach (var address in UsableInterfaceAddresses())
+        foreach (var address in _interfaces())
         {
             try
             {

@@ -16,7 +16,9 @@ public class SendRejectedException(string reason) : Exception(reason);
 public sealed class PinRequiredException(bool wrongPin)
     : SendRejectedException(wrongPin ? "Wrong PIN." : "The other device asks for a PIN.");
 
-public sealed record SendResult(IReadOnlyList<(string Path, string Name)> Sent, int Offered)
+public sealed record SentFile(string Path, string Name, long Size);
+
+public sealed record SendResult(IReadOnlyList<SentFile> Sent, int Offered)
 {
     public bool Complete => Sent.Count == Offered;
 
@@ -61,7 +63,8 @@ public sealed class LocalSendSender(DeviceInfo self, X509Certificate2 identity)
         var session = await PrepareAsync(http, peer, files, pin, cancellationToken);
         if (session is null) throw NothingTaken();
 
-        var taken = outgoing.Where((_, i) => session.Files.ContainsKey(i.ToString())).ToList();
+        var taken = files.Values.Where(f => session.Files.ContainsKey(f.Id))
+            .Select(f => new SentFile(outgoing[int.Parse(f.Id)].Path, f.FileName, f.Size)).ToList();
 
         try
         {

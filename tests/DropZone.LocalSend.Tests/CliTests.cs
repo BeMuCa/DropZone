@@ -91,6 +91,37 @@ public sealed class CliTests : IAsyncLifetime
         Assert.Equal("", _error.ToString());
     }
 
+    [Theory]
+    [InlineData("https")]
+    [InlineData("http")]
+    public async Task Discover_finds_a_real_receiver_and_send_reaches_it_by_name(string protocol)
+    {
+        // All of 127.0.0.x is this PC, so the search runs for real without leaving it.
+        await using var plain = WebApplication.CreateSlimBuilder().Build();
+        var port = _there.Port;
+        if (protocol == "http")
+        {
+            plain.Urls.Add("http://127.0.0.1:0");
+            plain.MapPost(LocalSendProtocol.RegisterPath, () => Results.Json(
+                new DeviceInfo { Alias = "Living room", Fingerprint = "plain" }, LocalSendJson.Options));
+            await plain.StartAsync();
+            port = new Uri(plain.Urls.Single()).Port;
+        }
+
+        var app = new CliApp(_output, _error, new Phone(), () => (DeviceInfo.Desktop("cli-test", Here), Here),
+            (seconds, token) => PeerLookup.DiscoverAsync(
+                DeviceInfo.Desktop("cli-test", Here), Here, seconds, token, () => [IPAddress.Parse("127.0.0.2")], port));
+
+        Assert.Equal(0, await app.RunAsync(["discover", "--json", "--seconds", "1"]));
+        Assert.Equal("Living room", Json()[0].GetProperty("alias").GetString());
+        Assert.Equal(protocol, Json()[0].GetProperty("protocol").GetString());
+        Assert.Equal(1, Json().GetArrayLength());
+
+        if (protocol == "http") return;
+        Assert.Equal(0, await app.RunAsync(["text", "Living room", "found you"]));
+        Assert.Equal(["found you"], _texts);
+    }
+
     [Fact]
     public async Task A_pin_is_asked_for_and_taken()
     {

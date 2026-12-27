@@ -366,7 +366,7 @@ public sealed class TransferService : IAsyncDisposable
             When = DateTime.Now,
             Folder = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(paths[0])),
             Files = result.Sent
-                .Select(f => new TransferFile(f.Name, f.Path, new FileInfo(f.Path).Length)).ToList()
+                .Select(f => new TransferFile(f.Name, f.Path, f.Size)).ToList()
         });
 
         HistoryChanged?.Invoke();

@@ -7,7 +7,7 @@ using DropZone.Mtp;
 using var stop = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) =>
 {
-    e.Cancel = true;
+    e.Cancel = !stop.IsCancellationRequested; // the second one ends a call that hangs
     stop.Cancel();
 };
 

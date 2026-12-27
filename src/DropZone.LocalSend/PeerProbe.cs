@@ -64,9 +64,13 @@ public sealed class PeerProbe(DeviceInfo self, X509Certificate2 identity)
             : peer;
     }
 
-    /// <summary>Asks every other address in the /24 around each given one.</summary>
+    /// <summary>
+    /// Asks every other address in the /24 around each given one, over https and http at once: one after
+    /// the other would double the wait for every address nobody has.
+    /// </summary>
     public async Task<IReadOnlyList<Peer>> ScanSubnetsAsync(
-        IEnumerable<IPAddress> localAddresses, CancellationToken cancellationToken = default)
+        IEnumerable<IPAddress> localAddresses, CancellationToken cancellationToken = default,
+        int port = LocalSendProtocol.DefaultPort)
     {
         var found = new ConcurrentBag<Peer>();
 
@@ -75,7 +79,10 @@ public sealed class PeerProbe(DeviceInfo self, X509Certificate2 identity)
             new ParallelOptions { MaxDegreeOfParallelism = ConcurrentProbes, CancellationToken = cancellationToken },
             async (address, token) =>
             {
-                if (await AskAsync(address, cancellationToken: token) is { } peer) found.Add(peer);
+                var encrypted = AskAsync(address, port, cancellationToken: token);
+                var plain = AskAsync(address, port, "http", token);
+                await Task.WhenAll(encrypted, plain);
+                if ((await encrypted ?? await plain) is { } peer) found.Add(peer);
             });
 
         return found.ToList();

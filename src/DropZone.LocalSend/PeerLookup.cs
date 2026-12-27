@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Cryptography.X509Certificates;
 
 namespace DropZone.LocalSend;
@@ -34,15 +35,17 @@ public static class PeerLookup
     /// every address around ours.
     /// </summary>
     public static async Task<(IReadOnlyList<Peer> Peers, string? BindFailure)> DiscoverAsync(
-        DeviceInfo self, X509Certificate2 identity, int seconds, CancellationToken cancellationToken)
+        DeviceInfo self, X509Certificate2 identity, int seconds, CancellationToken cancellationToken,
+        Func<IReadOnlyList<IPAddress>>? interfaces = null, int port = LocalSendProtocol.DefaultPort)
     {
+        interfaces ??= PeerDiscovery.UsableInterfaceAddresses;
         var probe = new PeerProbe(self, identity);
-        using var discovery = new PeerDiscovery(self, probe);
+        using var discovery = new PeerDiscovery(self, probe, interfaces, port);
         discovery.Start();
         await discovery.AnnounceAsync();
 
         var listening = Task.Delay(TimeSpan.FromSeconds(Math.Clamp(seconds, 1, 30)), cancellationToken);
-        foreach (var peer in await probe.ScanSubnetsAsync(PeerDiscovery.UsableInterfaceAddresses(), cancellationToken))
+        foreach (var peer in await probe.ScanSubnetsAsync(interfaces(), cancellationToken, port))
             discovery.Observe(peer);
 
         await listening;
