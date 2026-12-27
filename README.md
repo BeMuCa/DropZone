@@ -121,8 +121,9 @@ Every transfer lands in a dated folder below `Received`, unless you say otherwis
   device completed, if that was in the last 10 minutes, or else files its next one there. It
   overrides the rules and works only for a **paired** device; the first time, DropZone asks you.
 
-Folders are always below `Received`; `Invoices/2026` is fine, `..`, drive letters and Windows
-device names are refused. The history shows where the files ended up.
+Folders are always below `Received`; `Invoices/2026` is fine; `..`, drive letters, Windows
+device names and links (junctions, symlinks) that lead elsewhere are refused. The history shows
+where the files ended up.
 
 ## Scripts
 

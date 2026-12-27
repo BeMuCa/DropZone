@@ -101,6 +101,9 @@ public sealed class ReceivedFiler(Settings settings, TransferHistory history, Ti
             Path.GetDirectoryName(item.File.Path), StringComparison.OrdinalIgnoreCase);
         if (isThere || !File.Exists(item.File.Path)) return item;
 
+        // A subfolder of the transfer can run into a link just as the folder name can.
+        if (SafeFolder.PassesLink(settings.ReceivedFolder, Path.GetDirectoryName(wanted)!)) return item;
+
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(wanted)!);

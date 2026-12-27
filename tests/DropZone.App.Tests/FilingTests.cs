@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using DropZone.Core;
 using DropZone.LocalSend;
@@ -28,6 +29,7 @@ public sealed class FilingTests : IDisposable
 
     public void Dispose()
     {
+        foreach (var link in _links) Directory.Delete(link); // deleting recursively stumbles over them
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
     }
 
@@ -111,6 +113,60 @@ public sealed class FilingTests : IDisposable
     [Fact]
     public void An_endless_name_is_refused() =>
         Assert.False(SafeFolder.TryResolve(_root, new string('a', 5000), out _));
+
+    [Fact]
+    public void Both_ways_to_write_an_umlaut_name_the_same_folder()
+    {
+        Assert.True(SafeFolder.TryResolve(_root, "Vertra\u0308ge", out var path));
+        Assert.Equal(Path.Combine(_root, "Vertr\u00e4ge"), path);
+    }
+
+    [Fact]
+    public void A_name_that_is_no_proper_text_is_refused() =>
+        Assert.False(SafeFolder.TryResolve(_root, "\uD800", out _));
+
+    readonly List<string> _links = [];
+
+    /// <summary>A junction rather than a symlink, which needs administrator rights.</summary>
+    void Link(string from, string to)
+    {
+        _links.Add(from);
+        using var made = Process.Start(new ProcessStartInfo("cmd", $"/c mklink /J \"{from}\" \"{to}\"")
+        {
+            CreateNoWindow = true, RedirectStandardOutput = true
+        })!;
+        made.WaitForExit();
+        Assert.Equal(0, made.ExitCode);
+    }
+
+    [Fact]
+    public void Nothing_is_filed_through_a_link_that_leads_out()
+    {
+        var outside = Directory.CreateDirectory(Path.Combine(_root, "outside")).FullName;
+        Directory.CreateDirectory(In("Real"));
+        Link(In("Out"), outside);
+        Link(In("Real", "Album"), outside);
+        _settings.FilingRules = [Rule("", "pdf", "", "Out")];
+
+        Receive("a.pdf", "Album/b.jpg");
+        Assert.Contains("cannot be used", _filer.FileFor("print-phone", "Out"));
+        Assert.Contains("cannot be used", _filer.FileFor("print-phone", "Out/2026"));
+        Assert.Equal("1 of 2 file(s) moved to Real", _filer.FileFor("print-phone", "Real"));
+
+        Assert.All(Newest.Files, f => Assert.True(File.Exists(f.Path)));
+        Assert.Empty(Directory.GetFileSystemEntries(outside));
+    }
+
+    [Fact]
+    public void Received_itself_may_be_a_link()
+    {
+        var elsewhere = Directory.CreateDirectory(Path.Combine(_root, "elsewhere")).FullName;
+        Link(_settings.ReceivedFolder, elsewhere);
+        Receive("a.pdf");
+
+        Assert.Equal("1 file(s) moved to Invoices", _filer.FileFor("print-phone", "Invoices"));
+        Assert.True(File.Exists(Path.Combine(elsewhere, "Invoices", "a.pdf")));
+    }
 
     [Theory]
     [InlineData("folder Invoices", "Invoices")]
