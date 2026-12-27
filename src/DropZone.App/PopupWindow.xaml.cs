@@ -63,6 +63,8 @@ public partial class PopupWindow : Window
                 ? $"{i.Sender} started {i.ScriptName}"
                 : $"{i.Sender} tried {i.ScriptName} — {i.Detail}");
 
+        // Hiding does not take the focus out of a box, so the last edit would wait for the next visit.
+        IsVisibleChanged += (_, _) => { if (!IsVisible) SaveRules(); };
         Deactivated += (_, _) => { if (PinButton.IsChecked != true) Hide(); };
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape && PinButton.IsChecked != true) Hide(); };
 

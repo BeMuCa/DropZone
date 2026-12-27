@@ -113,6 +113,22 @@ public class PopupWindowSmokeTests
     }
 
     [Fact]
+    public void A_rule_counts_once_the_popup_is_gone()
+    {
+        var folder = WithWindow((service, window) =>
+        {
+            (window.ShowActivated, window.Left, window.Top) = (false, -20000, -20000);
+            window.Show();
+            window.AddRuleButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            ((FilingRule)window.RuleList.Items[0]!).Folder = "Invoices";
+            window.Hide();
+            return service.Settings.FilingRules.Single().Folder;
+        });
+
+        Assert.Equal("Invoices", folder);
+    }
+
+    [Fact]
     public void A_run_is_listed_with_a_stop_button_until_it_has_ended()
     {
         var (before, after, detail) = WithWindow((service, window) =>
