@@ -55,6 +55,25 @@ public class PeerProbeTests
         Assert.Equal("127.0.0.1", got?.RemoteAddress);
     }
 
+    [Fact]
+    public void A_claim_without_encryption_does_not_replace_a_proven_device()
+    {
+        var self = SelfSignedCertificate.Create("self");
+        using var discovery = new PeerDiscovery(Info(self, "self"), new PeerProbe(Info(self, "self"), self), () => [], FreePort());
+        var news = 0;
+        discovery.PeerFound += _ => news++;
+        var claim = new Peer("phone", "abc", IPAddress.Parse("10.0.0.66"), 53317, "http");
+        var proven = claim with { Address = IPAddress.Parse("10.0.0.5"), Protocol = "https" };
+
+        discovery.Observe(claim);
+        discovery.Observe(proven);
+        discovery.Observe(claim);
+        discovery.Observe(proven);
+
+        Assert.Equal(proven, discovery.Peers.Single());
+        Assert.Equal(2, news);
+    }
+
     static int FreePort()
     {
         using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);

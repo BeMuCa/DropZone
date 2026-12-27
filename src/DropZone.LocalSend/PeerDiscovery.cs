@@ -162,10 +162,16 @@ public sealed class PeerDiscovery : IDisposable
         if (string.IsNullOrEmpty(peer.Fingerprint) ||
             peer.Fingerprint.Equals(_self.Fingerprint, StringComparison.OrdinalIgnoreCase)) return;
 
-        if (_peers.TryGetValue(peer.Fingerprint, out var known) && known == peer) return;
+        // Over http a fingerprint is only a claim, and files for the device that owns it would go to whoever
+        // made it. Whoever claims it over https still has to show the certificate when something is sent.
+        var isNews = true;
+        _peers.AddOrUpdate(peer.Fingerprint, peer, (_, known) =>
+        {
+            isNews = known != peer && (peer.Protocol == "https" || known.Protocol != "https");
+            return isNews ? peer : known;
+        });
 
-        _peers[peer.Fingerprint] = peer;
-        PeerFound?.Invoke(peer);
+        if (isNews) PeerFound?.Invoke(peer);
     }
 
     async Task ListenAsync(CancellationToken token)
