@@ -13,6 +13,39 @@ Two independent paths:
 DropZone is **not** a fork of LocalSend. It is an independent implementation of the
 [published protocol](https://github.com/localsend/protocol).
 
+## Features
+
+**Sending and receiving (wireless)**
+
+- Send to and receive from the LocalSend apps and other DropZone PCs, both ways
+- Files and whole folders, by button or drag-and-drop; the folder structure is kept
+- Text messages, shown in the history and copied with a click
+- Finds devices by itself; **Scan** also asks every address nearby, **IP…** adds one by hand
+- Accept automatically (default) or be asked before every transfer
+- Optional PIN for incoming transfers
+- History with names, size, date and time
+- Receiving can be switched off
+
+**iPhone by cable**
+
+- Import photos and videos without iTunes, newest first, all or only the selected ones
+- Sorted into folders by year and month
+- Skips what was imported before, and never overwrites a different file of the same name
+
+**Scripts**
+
+- Run your own scripts (`.ps1`, `.py`, `.bat`, `.cmd`, `.js`, `.sh`) from the panel, with a parameter
+- Start them from the phone with a text message; `help` returns the list
+- Start scripts on another DropZone PC
+- Remote start is off by default, enabled per script, and only for paired devices
+
+**Automation and app**
+
+- MCP server, so Claude can send, import and run scripts, see [below](#driving-it-from-claude)
+- Command line for checking and importing from the iPhone
+- Tray panel that can be pinned open, optional start with Windows
+- Installs without administrator rights
+
 ## Install
 
 Grab `DropZone-win-x64` from the latest [Actions run](../../actions) or
