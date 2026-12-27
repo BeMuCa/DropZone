@@ -27,6 +27,12 @@ public sealed class Settings
     public bool IsPaired(string fingerprint) =>
         PairedDevices.Any(d => d.Fingerprint.Equals(fingerprint, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>
+    /// Where received files go, first match wins. Changing it means assigning a new list: transfers
+    /// read this one on their own thread.
+    /// </summary>
+    public IReadOnlyList<FilingRule> FilingRules { get; set; } = [];
+
     /// <summary>Master switch for running scripts asked for by another device.</summary>
     public bool AllowRemoteScripts { get; set; }
 

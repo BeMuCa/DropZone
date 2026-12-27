@@ -375,6 +375,52 @@
                             </StackPanel>
                         </Border>
 
+                        <Border DockPanel.Dock="Top" Style="{StaticResource Card}">
+                            <Expander Header="Filing rules" Foreground="#9AA0A6" FontSize="11">
+                                <StackPanel Margin="0,6,0,0">
+                                    <TextBlock Style="{StaticResource Muted}" Margin="0,0,0,6" TextWrapping="Wrap"
+                                               Text="Name, ending, sender → folder below Received. The first match wins; anything else goes to a dated folder. A paired phone can also send &quot;folder Invoices&quot;."/>
+                                    <ScrollViewer MaxHeight="130" VerticalScrollBarVisibility="Auto">
+                                        <ItemsControl x:Name="RuleList">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid Margin="0,0,0,4">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="3*"/>
+                                                            <ColumnDefinition Width="42"/>
+                                                            <ColumnDefinition Width="2*"/>
+                                                            <ColumnDefinition Width="3*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBox Grid.Column="0" Margin="0,0,4,0" ToolTip="Name contains this, or matches it with * and ?"
+                                                                 Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
+                                                                 LostFocus="Rule_LostFocus"/>
+                                                        <TextBox Grid.Column="1" Margin="0,0,4,0" ToolTip="Ending, for example pdf"
+                                                                 Text="{Binding Extension, UpdateSourceTrigger=PropertyChanged}"
+                                                                 LostFocus="Rule_LostFocus"/>
+                                                        <TextBox Grid.Column="2" Margin="0,0,4,0" ToolTip="Name of the sending device"
+                                                                 Text="{Binding Sender, UpdateSourceTrigger=PropertyChanged}"
+                                                                 LostFocus="Rule_LostFocus"/>
+                                                        <TextBox Grid.Column="3" Margin="0,0,4,0" ToolTip="Folder below Received, for example Invoices"
+                                                                 Text="{Binding Folder, UpdateSourceTrigger=PropertyChanged}"
+                                                                 LostFocus="Rule_LostFocus"/>
+                                                        <StackPanel Grid.Column="4" Orientation="Horizontal">
+                                                            <Button Style="{StaticResource IconButton}" Content="↑" Tag="{Binding}"
+                                                                    ToolTip="Try this rule earlier" Click="RuleUp_Click"/>
+                                                            <Button Style="{StaticResource IconButton}" Content="✕" Tag="{Binding}"
+                                                                    ToolTip="Remove this rule" Click="RemoveRule_Click"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </ScrollViewer>
+                                    <Button x:Name="AddRuleButton" Style="{StaticResource Ghost}" Content="Add rule"
+                                            HorizontalAlignment="Left" Click="AddRule_Click"/>
+                                </StackPanel>
+                            </Expander>
+                        </Border>
+
                         <TextBlock DockPanel.Dock="Top" Text="History" Style="{StaticResource SectionTitle}"/>
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
                             <StackPanel>

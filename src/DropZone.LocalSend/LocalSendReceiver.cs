@@ -14,10 +14,11 @@ using Microsoft.Extensions.Logging;
 
 namespace DropZone.LocalSend;
 
-public sealed record ReceivedFile(FileDto File, string SavedPath, string SessionId, DeviceInfo Sender);
+public sealed record ReceivedFile(
+    FileDto File, string SavedPath, string SessionId, DeviceInfo Sender, bool SenderVerified);
 
 public sealed record CompletedTransfer(
-    string SessionId, DeviceInfo Sender, IReadOnlyList<ReceivedFile> Files, string Folder);
+    string SessionId, DeviceInfo Sender, IReadOnlyList<ReceivedFile> Files, string Folder, bool SenderVerified);
 
 /// <summary>
 /// A text message sent from a peer. LocalSend carries it in the preview of a single text file.
@@ -182,7 +183,8 @@ public sealed class LocalSendReceiver : IAsyncDisposable
             if (!_sessions.TryValidate(sessionId, fileId, token, RemoteAddress(ctx), out var file))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
 
-            var sender = _sessions.Active?.Sender ?? new DeviceInfo { Alias = "Unknown" };
+            var session = _sessions.Active;
+            var sender = session?.Sender ?? new DeviceInfo { Alias = "Unknown" };
             var folder = FolderForSession(sessionId, sender);
 
             var target = SafeFileName.Deduplicate(SafeFileName.ResolveInside(folder, file!.FileName));
@@ -202,7 +204,7 @@ public sealed class LocalSendReceiver : IAsyncDisposable
                 _sessions.UploadEnded(sessionId, succeeded);
             }
 
-            var received = new ReceivedFile(file, target, sessionId, sender);
+            var received = new ReceivedFile(file, target, sessionId, sender, session?.SenderVerified ?? false);
             FileReceived?.Invoke(received);
 
             lock (_bufferGate)
@@ -219,7 +221,8 @@ public sealed class LocalSendReceiver : IAsyncDisposable
                     files = buffered ?? [];
                 }
 
-                TransferCompleted?.Invoke(new CompletedTransfer(sessionId, finished.Sender, files, folder));
+                TransferCompleted?.Invoke(new CompletedTransfer(
+                    sessionId, finished.Sender, files, folder, finished.SenderVerified));
             }
 
             return Results.Ok();
@@ -269,7 +272,8 @@ public sealed class LocalSendReceiver : IAsyncDisposable
 
         foreach (var files in interrupted)
             TransferCompleted?.Invoke(new CompletedTransfer(
-                files[0].SessionId, files[0].Sender, files, FolderForSession(files[0].SessionId, files[0].Sender)));
+                files[0].SessionId, files[0].Sender, files, FolderForSession(files[0].SessionId, files[0].Sender),
+                files[0].SenderVerified));
     }
 
     static async Task<T?> ReadAsync<T>(HttpContext ctx) where T : class

@@ -127,4 +127,41 @@ public sealed class RemoteMessageTests : IAsyncLifetime
         Assert.EndsWith("line 3000", messages[1]);
         Assert.InRange(Encoding.UTF8.GetByteCount(messages[1]), 8000, LocalSendProtocol.MaxMessageBytes);
     }
+
+    async Task SendFromPhoneAsync(string name)
+    {
+        // The service holds the real port only while the app runs, so the finished transfer is handed over directly.
+        var folder = Path.Combine(_service.Settings.ReceivedFolder, "2026-01-01 10-00-00 phone");
+        Directory.CreateDirectory(folder);
+        var path = Path.Combine(folder, name);
+        await File.WriteAllTextAsync(path, name);
+        _service.OnTransferCompleted(new CompletedTransfer("s", _phoneInfo,
+            [new ReceivedFile(new FileDto { FileName = name, Size = 1 }, path, "s", _phoneInfo, true)], folder, true));
+    }
+
+    [Fact]
+    public async Task A_paired_phone_names_the_folder_of_what_it_sent()
+    {
+        await SendFromPhoneAsync("contract.pdf");
+
+        await Say("folder Contracts");
+
+        Assert.Equal("DropZone: 1 file(s) moved to Contracts.", (await PhoneGets(1)).Single());
+        Assert.True(File.Exists(Path.Combine(_service.Settings.ReceivedFolder, "Contracts", "contract.pdf")));
+        Assert.EndsWith("Contracts", _service.History.Entries.Single().Folder);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task Without_pairing_or_proof_it_is_only_a_message(bool paired, bool verified)
+    {
+        if (!paired) _service.Settings.PairedDevices.Clear();
+        await SendFromPhoneAsync("contract.pdf");
+
+        await Say("folder Contracts", verified);
+
+        Assert.False(Directory.Exists(Path.Combine(_service.Settings.ReceivedFolder, "Contracts")));
+        Assert.Contains(_service.History.Entries, e => e.Text == "folder Contracts");
+    }
 }

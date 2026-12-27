@@ -66,6 +66,20 @@ the drag steals focus and the panel hides mid-drag.
 
 Quit from the tray icon's right-click menu.
 
+## Where received files go
+
+Every transfer lands in a dated folder below `Received`, unless you say otherwise:
+
+- **Filing rules** on the Receive tab: part of the name (or a pattern such as `INV-*`), an ending
+  and a sender, and the folder for files that match all fields you filled in. The first matching
+  rule wins. Each file is looked at on its own; files from a sent folder keep their subfolders.
+- **From the phone:** send the message `folder Invoices`. It moves what that device sent in the
+  last 10 minutes, or, if there is nothing, files its next transfer there. It overrides the rules
+  and works only for a **paired** device; the first time, DropZone asks you.
+
+Folders are always below `Received`; `Invoices/2026` is fine, `..`, drive letters and Windows
+device names are refused. The history shows where the files ended up.
+
 ## Scripts
 
 Scripts live in `%USERPROFILE%\DropZone\Scripts`. `Timer.ps1` and `Commands.ps1` are created

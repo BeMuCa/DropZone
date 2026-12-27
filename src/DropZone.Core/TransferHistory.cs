@@ -97,6 +97,18 @@ public sealed class TransferHistory
         }
     }
 
+    /// <summary>Replaces the entry with the same id, for files that were moved after they arrived.</summary>
+    public void Update(TransferEntry entry)
+    {
+        lock (_gate)
+        {
+            var index = _entries.FindIndex(e => e.Id == entry.Id);
+            if (index < 0) return;
+            _entries[index] = entry;
+            Save();
+        }
+    }
+
     void Save()
     {
         try

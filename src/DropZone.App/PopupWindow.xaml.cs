@@ -28,6 +28,7 @@ public partial class PopupWindow : Window
     readonly ObservableCollection<ScriptRow> _scripts = [];
     readonly ObservableCollection<RunRow> _runs = [];
     readonly ObservableCollection<InterpreterRow> _interpreters = [];
+    readonly ObservableCollection<FilingRule> _rules = [];
     readonly DispatcherTimer _runTimer = new() { Interval = TimeSpan.FromSeconds(1) };
 
     readonly System.Collections.Concurrent.ConcurrentQueue<MtpItem> _incoming = new();
@@ -49,6 +50,8 @@ public partial class PopupWindow : Window
         VideoList.ItemsSource = _videos;
         ScriptList.ItemsSource = _scripts;
         RunList.ItemsSource = _runs;
+        RuleList.ItemsSource = _rules;
+        foreach (var rule in service.Settings.FilingRules) _rules.Add(rule);
         InterpreterList.ItemsSource = _interpreters;
 
         _runTimer.Tick += (_, _) => RefreshRuns();
@@ -397,6 +400,36 @@ public partial class PopupWindow : Window
     {
         _service.Settings.Pin = PinBox.Text.Trim();
         _service.Settings.Save();
+    }
+
+    void AddRule_Click(object sender, RoutedEventArgs e) => _rules.Add(new FilingRule());
+
+    void RemoveRule_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not FilingRule rule) return;
+
+        _rules.Remove(rule);
+        SaveRules();
+    }
+
+    void RuleUp_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not FilingRule rule || _rules.IndexOf(rule) is not (> 0 and var index)) return;
+
+        _rules.Move(index, index - 1);
+        SaveRules();
+    }
+
+    void Rule_LostFocus(object sender, RoutedEventArgs e) => SaveRules();
+
+    void SaveRules()
+    {
+        _service.Settings.FilingRules = _rules.ToList();
+        _service.Settings.Save();
+
+        var wrong = _rules.FirstOrDefault(r =>
+            r.Folder.Trim().Length > 0 && !SafeFolder.TryResolve(_service.Settings.ReceivedFolder, r.Folder.Trim(), out _));
+        if (wrong is not null) StatusLine.Text = $"\"{wrong.Folder}\" cannot be used as a folder name";
     }
 
     async void ApplyReceiveToggle(bool wanted)

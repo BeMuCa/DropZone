@@ -23,6 +23,7 @@ public sealed class TransferService : IAsyncDisposable
     LocalSendReceiver? _receiver;
     PeerDiscovery? _discovery;
 
+    readonly ReceivedFiler _filer;
     readonly PendingReplies _replies = new();
 
     public Settings Settings { get; }
@@ -47,6 +48,7 @@ public sealed class TransferService : IAsyncDisposable
         settings.Save();
 
         History = new TransferHistory(settings.HistoryPath);
+        _filer = new ReceivedFiler(settings, History);
         Scripts = new ScriptRegistry(settings.ScriptsFolder, settings.ScriptConfigPath, settings.Interpreters);
 
         _certificate = SelfSignedCertificate.LoadOrCreate(Settings.IdentityPath);
@@ -168,20 +170,9 @@ public sealed class TransferService : IAsyncDisposable
     Task<bool> AskAsync(string question, CancellationToken cancellationToken) =>
         AskPerson?.Invoke(question, cancellationToken) ?? Task.FromResult(false);
 
-    void OnTransferCompleted(CompletedTransfer transfer)
+    internal void OnTransferCompleted(CompletedTransfer transfer)
     {
-        History.Add(new TransferEntry
-        {
-            Direction = TransferDirection.Received,
-            PeerAlias = transfer.Sender.Alias,
-            PeerKind = PeerKindMapper.From(transfer.Sender.DeviceType),
-            When = DateTime.Now,
-            Folder = transfer.Folder,
-            Files = transfer.Files
-                .Select(f => new TransferFile(f.File.FileName, f.SavedPath, f.File.Size))
-                .ToList()
-        });
-
+        _filer.Take(transfer);
         HistoryChanged?.Invoke();
     }
 
@@ -201,6 +192,13 @@ public sealed class TransferService : IAsyncDisposable
     {
         // An answer to something we asked that device, not an instruction for us.
         if (_replies.TryAnswer(message.RemoteAddress, message.Text)) return;
+
+        if (FolderCommand.TryParse(message.Text, out var folder) && (IsPaired(message) || await PairAsync(message)))
+        {
+            _ = ReplyAsync(message, $"DropZone: {_filer.FileFor(message.Sender.Fingerprint, folder)}.");
+            HistoryChanged?.Invoke();
+            return;
+        }
 
         var decision = ScriptGate.Evaluate(message.Text, Settings.AllowRemoteScripts, Scripts, IsPaired(message));
 
@@ -252,7 +250,7 @@ public sealed class TransferService : IAsyncDisposable
     bool IsPaired(ReceivedText message) =>
         message.SenderVerified && Settings.IsPaired(message.Sender.Fingerprint);
 
-    /// <summary>The first script a device asks for is the moment to decide whether it may.</summary>
+    /// <summary>The first script or folder a device asks for is the moment to decide whether it may.</summary>
     async Task<bool> PairAsync(ReceivedText message)
     {
         if (!message.SenderVerified || Interlocked.Exchange(ref _pairing, 1) == 1) return false;
@@ -261,8 +259,8 @@ public sealed class TransferService : IAsyncDisposable
         {
             using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(1));
             if (!await AskAsync(
-                    $"{message.Sender.Alias} ({message.RemoteAddress}) wants to start \"{message.Text}\".\n\n" +
-                    "Pair it? It can then start every script ticked for remote start.", limit.Token))
+                    $"{message.Sender.Alias} ({message.RemoteAddress}) sent \"{message.Text}\".\n\n" +
+                    "Pair it? It can then start every script ticked for remote start and choose the folder its files go to.", limit.Token))
                 return false;
         }
         finally
@@ -377,11 +375,9 @@ public sealed class TransferService : IAsyncDisposable
     }
 
     /// <summary>Sends a plain text message — this is how a script is triggered on another device.</summary>
-    public async Task SendTextAsync(Peer peer, string text, bool recordInHistory = true, string? pin = null)
+    public async Task SendTextAsync(Peer peer, string text, string? pin = null)
     {
         await new LocalSendSender(_self, _certificate).SendTextAsync(peer, text, pin: pin);
-
-        if (!recordInHistory) return;
 
         History.Add(new TransferEntry
         {
