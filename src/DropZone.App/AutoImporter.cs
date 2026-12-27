@@ -17,10 +17,13 @@ public sealed class AutoImporter(IPhoneSource source, Settings settings, PhoneGa
     /// </summary>
     const int AbsencesUntilGone = 2;
 
+    const int FruitlessUntilGivenUp = 3;
+
     readonly CancellationTokenSource _closing = new();
     CancellationTokenSource? _import;
     bool _photosDone, _videosDone;
     int _absences;
+    int _fruitless;
 
     /// <summary>What it is doing, or null when it is not importing. Raised on any thread.</summary>
     public event Action<string?>? Progress;
@@ -68,7 +71,12 @@ public sealed class AutoImporter(IPhoneSource source, Settings settings, PhoneGa
 
         if (!status.Connected)
         {
-            if (++_absences >= AbsencesUntilGone) _photosDone = _videosDone = false;
+            if (++_absences >= AbsencesUntilGone)
+            {
+                _photosDone = _videosDone = false;
+                _fruitless = 0;
+            }
+
             return;
         }
 
@@ -86,6 +94,7 @@ public sealed class AutoImporter(IPhoneSource source, Settings settings, PhoneGa
             (result, var complete) = await ImportAsync(status.Describe(), kind);
             _photosDone |= photos && complete;
             _videosDone |= videos && complete;
+            if (complete) _fruitless = 0;
         }
 
         // Only now: whoever hears that it is over may want the phone next.
@@ -94,39 +103,44 @@ public sealed class AutoImporter(IPhoneSource source, Settings settings, PhoneGa
     }
 
     /// <summary>
-    /// Not complete when the phone was locked or unplugged on the way: the import goes on once it is
-    /// back, and there is only something to tell if files were copied.
+    /// A phone that locks on the way does not fail the walk: folders and files are just missing. So
+    /// whatever is missing makes the import incomplete, and the next look tries again for as long as
+    /// that brings new files.
     /// </summary>
     async Task<(string? Result, bool Complete)> ImportAsync(string phone, MediaKind? kind)
     {
         using var import = _import = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
+        var copied = 0;
+        string missing;
         try
         {
             Progress?.Invoke($"Looking for new files on {phone}");
 
-            var sawFolders = false;
+            var walk = new ScanProgress("", 0, 0, 0);
             var items = await Task.Run(() => source.EnumerateNewest(
                 new MediaFilter(kind),
                 progress: new Relay<ScanProgress>(p =>
                 {
-                    sawFolders |= p.FoldersTotal > 0;
+                    walk = p;
                     Progress?.Invoke($"Automatic import: {p.Stage}");
                 }),
                 cancellationToken: import.Token), import.Token);
-
-            // A phone that locks during the walk does not fail it, the rest is just missing.
-            var walkedAll = sawFolders && IsReady();
 
             var done = await new PhoneImporter(source, new FileImportLedger(settings.LedgerPath)).ImportAsync(
                 items, settings.PhotoFolder,
                 new Relay<ImportProgress>(p => Progress?.Invoke($"Automatic import: {p.Stage} ({p.Done}/{p.Total})")),
                 import.Token);
 
-            if (walkedAll && (done.Failed == 0 || IsReady())) return (Describe(phone, done), true);
+            copied = done.Copied;
+            missing = walk.FoldersTotal == 0 ? "no folders found"
+                : walk.FoldersUnread > 0 ? $"{walk.FoldersUnread} folder(s) could not be read"
+                : done.Failed > 0 ? $"{done.Failed} file(s) failed"
+                : "";
 
-            return (done.Copied == 0
-                ? null
-                : $"{phone}: {done.Copied} new file(s) imported so far, goes on when the phone is unlocked", false);
+            if (missing.Length == 0)
+                return (copied == 0
+                    ? $"{phone}: nothing new to import"
+                    : $"{phone}: {copied} new file(s) imported, {Human.Bytes(done.BytesCopied)}", true);
         }
         catch (OperationCanceledException)
         {
@@ -134,25 +148,21 @@ public sealed class AutoImporter(IPhoneSource source, Settings settings, PhoneGa
         }
         catch (Exception ex)
         {
-            return IsReady() ? ($"{phone}: import failed - {ex.Message}", true) : (null, false);
+            missing = ex.Message;
         }
         finally
         {
             _import = null;
         }
-    }
 
-    bool IsReady()
-    {
-        try { return source.Status() is { Connected: true, Unlocked: true }; }
-        catch (Exception) { return false; }
-    }
+        if (copied > 0)
+        {
+            _fruitless = 0;
+            return ($"{phone}: {copied} new file(s) imported so far, trying again: {missing}", false);
+        }
 
-    static string Describe(string phone, ImportResult done) =>
-        done is { Copied: 0, Failed: 0 }
-            ? $"{phone}: nothing new to import"
-            : $"{phone}: {done.Copied} new file(s) imported, {Human.Bytes(done.BytesCopied)}" +
-              (done.Failed == 0 ? "" : $", {done.Failed} failed");
+        return ++_fruitless < FruitlessUntilGivenUp ? (null, false) : ($"{phone}: import incomplete - {missing}", true);
+    }
 
     /// <summary>Progress of T would queue reports, and a late one would overwrite the end.</summary>
     sealed class Relay<T>(Action<T> report) : IProgress<T>

@@ -93,35 +93,33 @@ public sealed class AutoImporterTests : IDisposable
     }
 
     [Fact]
-    public async Task A_failure_is_reported_and_not_repeated()
+    public async Task A_failure_that_stays_is_reported_once_and_given_up()
     {
         _phone.OnScan = () => throw new InvalidOperationException("cable");
 
-        await Look(Ready, Ready);
+        await Look(Ready, Ready, Ready, Ready, Ready);
 
-        Assert.Equal(["Phone: import failed - cable"], _results);
+        Assert.Equal(["Phone: import incomplete - cable"], _results);
         Assert.False(_gate.IsBusy);
         Assert.False(_importer.IsImporting);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_phone_that_locks_or_drops_out_during_the_walk_is_taken_up_again(bool locks)
+    [Fact]
+    public async Task What_a_locked_phone_left_out_is_fetched_at_the_next_look()
     {
-        _phone.OnScan = () => _phone.Now = locks ? Locked : PhoneStatus.Absent;
-        _phone.Library.RemoveAll(i => i.Name != "a.HEIC");
-        if (!locks) _phone.Library.Clear();
+        _phone.Unread = 1;
+        _phone.Broken = "c.JPG";
         await Look(Ready);
+        Assert.Equal("Phone: 1 new file(s) imported so far, trying again: 1 folder(s) could not be read", _results.Single());
 
-        _phone.OnScan = null;
-        _phone.Library.Clear();
-        _phone.Library.AddRange([Item("a.HEIC"), Item("c.JPG")]);
+        _phone.Unread = 0;
+        await Look(Ready);
+        Assert.Single(_results); // nothing new and still not complete: nothing to tell yet
+
+        _phone.Broken = null;
         await Look(Ready, Ready);
-
         Assert.Equal(["a.HEIC", "c.JPG"], _phone.Copied);
-        Assert.Equal(locks ? 2 : 1, _results.Count);
-        if (locks) Assert.Contains("goes on when", _results.First());
+        Assert.Equal(2, _results.Count);
     }
 
     [Fact]

@@ -60,8 +60,8 @@ The tray icon opens a panel in the corner with four tabs.
   with thumbnails for the rows on screen (fetched when the scan is over). **From / to** limits
   the list to those months, and with it what **All** ticks. **Import by itself** (off by default,
   separately for photos and videos) takes everything not imported yet once each time a phone is
-  attached and unlocked, then shows a notification. Locking or unplugging it on the way only
-  interrupts the import. The first time that is the whole library, and
+  attached and unlocked, then shows a notification. What was left out because the
+  phone locked on the way is fetched as soon as it is unlocked again. The first time that is the whole library, and
   every time the phone is walked once, which takes minutes.
 - **Scripts** — everything in `Scripts/`, each with a parameter box, Run, Edit and a
   per-script Remote toggle. **Last runs** shows how each run ended and what it printed, and

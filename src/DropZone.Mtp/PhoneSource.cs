@@ -14,7 +14,7 @@ public sealed record PhoneStatus(bool Connected, bool Unlocked, string? Name)
     };
 }
 
-public sealed record ScanProgress(string Stage, int FoldersDone, int FoldersTotal, int FilesFound)
+public sealed record ScanProgress(string Stage, int FoldersDone, int FoldersTotal, int FilesFound, int FoldersUnread = 0)
 {
     public double Fraction => FoldersTotal == 0 ? 0 : (double)FoldersDone / FoldersTotal;
 }
@@ -174,6 +174,7 @@ public sealed class MediaDevicesPhoneSource : IPhoneSource
 
             var found = 0;
             var done = 0;
+            var unread = 0;
 
             foreach (var folder in folders)
             {
@@ -188,6 +189,7 @@ public sealed class MediaDevicesPhoneSource : IPhoneSource
                 catch (Exception)
                 {
                     done++;
+                    unread++;
                     continue; // an unreadable folder should not end the scan
                 }
 
@@ -211,7 +213,7 @@ public sealed class MediaDevicesPhoneSource : IPhoneSource
                 progress?.Report(new ScanProgress($"Scanning {folder.Name}", done, folders.Count, found));
             }
 
-            progress?.Report(new ScanProgress($"{found} files", folders.Count, folders.Count, found));
+            progress?.Report(new ScanProgress($"{found} files", folders.Count, folders.Count, found, unread));
             return found;
         }, cancellationToken);
     }
