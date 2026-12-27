@@ -4,7 +4,8 @@ namespace DropZone.Core;
 
 /// <summary>
 /// Questions sent to other devices whose answers come back as ordinary messages, matched by
-/// address. The report of an ended script answers no question, whenever it arrives.
+/// address. Only DropZone answers, so anything else a device says meanwhile is its own message;
+/// so is the report of an ended script, whenever it arrives.
 /// </summary>
 public sealed class PendingReplies
 {
@@ -14,7 +15,8 @@ public sealed class PendingReplies
     public async Task<string?> AskAsync(string address, Func<Task> send, TimeSpan timeout)
     {
         var waiter = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _waiting[address] = waiter;
+        if (!_waiting.TryAdd(address, waiter))
+            throw new InvalidOperationException("That device has not answered the last question yet. Try again in a moment.");
 
         try
         {
@@ -32,6 +34,6 @@ public sealed class PendingReplies
 
     /// <summary>True when the message was the answer to a question and is dealt with.</summary>
     public bool TryAnswer(string address, string message) =>
-        !ScriptReport.IsEndReport(message) &&
+        message.StartsWith("DropZone", StringComparison.Ordinal) && !ScriptReport.IsEndReport(message) &&
         _waiting.TryRemove(address, out var waiter) && waiter.TrySetResult(message);
 }

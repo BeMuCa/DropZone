@@ -49,16 +49,19 @@ public sealed class ScriptReportTests : IDisposable
     }
 
     [Fact]
-    public async Task An_end_report_is_not_taken_for_the_answer_to_another_question()
+    public async Task Only_an_answer_is_taken_for_one()
     {
         var replies = new PendingReplies();
         var asked = replies.AskAsync("10.0.0.9", () => Task.CompletedTask, TimeSpan.FromSeconds(10));
 
         Assert.False(replies.TryAnswer("10.0.0.9", ScriptReport.EndedPrefix + "slow, exit code 0"));
-        Assert.False(replies.TryAnswer("10.0.0.8", "from somebody else"));
-        Assert.True(replies.TryAnswer("10.0.0.9", "the answer"));
+        Assert.False(replies.TryAnswer("10.0.0.8", "DropZone: from somebody else"));
+        Assert.False(replies.TryAnswer("10.0.0.9", "backup"));
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => replies.AskAsync("10.0.0.9", () => Task.CompletedTask, TimeSpan.Zero));
+        Assert.True(replies.TryAnswer("10.0.0.9", "DropZone: the answer"));
 
-        Assert.Equal("the answer", await asked);
-        Assert.False(replies.TryAnswer("10.0.0.9", "one more"));
+        Assert.Equal("DropZone: the answer", await asked);
+        Assert.False(replies.TryAnswer("10.0.0.9", "DropZone: one more"));
     }
 }
