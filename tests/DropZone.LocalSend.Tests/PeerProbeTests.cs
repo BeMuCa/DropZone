@@ -72,6 +72,9 @@ public class PeerProbeTests
 
         Assert.Equal(proven, discovery.Peers.Single());
         Assert.Equal(2, news);
+
+        discovery.Observe(claim, chosen: true);
+        Assert.Equal(claim, discovery.Peers.Single());
     }
 
     static int FreePort()

@@ -276,6 +276,10 @@ DropZone.Cli text 192.168.1.20 "Timer 5"         # by alias, fingerprint or addr
 
 ## Networking notes
 
+A device that DropZone knows with encryption is not replaced by one that claims to be the same
+without it. If you switch encryption off in LocalSend on purpose, add the device again by its
+address, or restart DropZone.
+
 Discovery joins the multicast group and announces on **every** up, multicast-capable
 interface rather than letting Windows choose. Windows picks by route metric, and a
 Hyper-V/WSL virtual adapter advertises 10 Gbps against real WiFi's ~780 Mbps — so the

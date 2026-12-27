@@ -348,7 +348,7 @@ public sealed class TransferService : IAsyncDisposable
     public async Task<Peer?> AddPeerAsync(System.Net.IPAddress address)
     {
         var peer = await _probe.FindAsync(address);
-        if (peer is not null) _discovery?.Observe(peer);
+        if (peer is not null) _discovery?.Observe(peer, chosen: true);
         return peer;
     }
 

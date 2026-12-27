@@ -157,7 +157,8 @@ public sealed class PeerDiscovery : IDisposable
     /// Records a device however it was heard of: its own announcement, its registration with our
     /// receiver, or its answer to a probe. A device that comes back on a new address replaces itself.
     /// </summary>
-    public void Observe(Peer peer)
+    /// <param name="chosen">A person named the address, so what answers there is what they mean.</param>
+    public void Observe(Peer peer, bool chosen = false)
     {
         if (string.IsNullOrEmpty(peer.Fingerprint) ||
             peer.Fingerprint.Equals(_self.Fingerprint, StringComparison.OrdinalIgnoreCase)) return;
@@ -167,7 +168,7 @@ public sealed class PeerDiscovery : IDisposable
         var isNews = true;
         _peers.AddOrUpdate(peer.Fingerprint, peer, (_, known) =>
         {
-            isNews = known != peer && (peer.Protocol == "https" || known.Protocol != "https");
+            isNews = known != peer && (chosen || peer.Protocol == "https" || known.Protocol != "https");
             return isNews ? peer : known;
         });
 
