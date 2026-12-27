@@ -179,8 +179,8 @@ prefer — the Scripts tab shows the resolved command line under **Runs**.
 ### Runs
 
 DropZone keeps the last 20 runs until it is closed: running, finished, stopped or failed with
-its exit code, and the last 64 KB each one wrote. **Stop** ends the script and the processes it
-started; a program whose own parent has already gone is not found that way. Scripts run without
+its exit code, and the last 64 KB each one wrote. **Stop** ends the script and everything it
+started, also what runs on after its own parent has gone. Scripts run without
 a window, so nobody can answer a prompt: a batch file with `pause` waits until you stop it, other
 scripts read an empty input. Closing DropZone does not end a running script, but nobody reads its
 output any more, which can make it fail.

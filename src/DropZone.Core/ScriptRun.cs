@@ -2,6 +2,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace DropZone.Core;
 
@@ -18,6 +20,10 @@ public sealed class ScriptRun
     static readonly TimeSpan DrainGrace = TimeSpan.FromSeconds(1);
 
     readonly Process _process;
+
+    /// <summary>Every process the script starts belongs to it as well. Closed when there is nothing to end through it.</summary>
+    readonly SafeFileHandle _job = CreateJobObject(0, null);
+    readonly Lock _jobGate = new();
     readonly Task _connected;
     readonly Stream[] _outputs;
     readonly OutputTail _output = new();
@@ -28,6 +34,7 @@ public sealed class ScriptRun
         Script = script;
         Arguments = string.IsNullOrWhiteSpace(arguments) ? null : arguments.Trim();
         _process = process;
+        if (!AssignProcessToJobObject(_job, process.SafeHandle)) _job.Dispose();
         _connected = connected;
         _outputs = outputs;
         Completion = Task.Run(WatchAsync);
@@ -65,16 +72,22 @@ public sealed class ScriptRun
     /// <summary>Ends the script and everything it started. False when it had already ended, or could not be ended.</summary>
     public bool Stop()
     {
-        try
+        lock (_jobGate)
         {
-            if (!IsRunning || _process.HasExited) return false;
-            _stopped = true; // before the kill, so that whoever waits for the end sees why
-            _process.Kill(entireProcessTree: true);
-            return true;
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or AggregateException)
-        {
-            return _stopped = false;
+            try
+            {
+                if (!IsRunning || _process.HasExited) return false;
+                _stopped = true; // before the kill, so that whoever waits for the end sees why
+                _process.Kill(entireProcessTree: true);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or AggregateException)
+            {
+                _stopped = false;
+            }
+
+            // Also reaches a process whose parent is already gone, which the walk through the tree cannot find.
+            if (!_job.IsClosed && TerminateJobObject(_job, 1)) _stopped = true;
+            return _stopped;
         }
     }
 
@@ -87,6 +100,7 @@ public sealed class ScriptRun
 
         ExitCode = _process.ExitCode;
         Ended = DateTime.Now;
+        lock (_jobGate) _job.Dispose();
         _ = drained.ContinueWith(_ => _process.Dispose(), TaskScheduler.Default);
 
         // A batch file that never got to open its output will not do so any more.
@@ -111,4 +125,14 @@ public sealed class ScriptRun
             stream.Dispose();
         }
     }
+
+    // Without a limit that ends its processes when it is closed: scripts outlive DropZone.
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern SafeFileHandle CreateJobObject(nint attributes, string? name);
+
+    [DllImport("kernel32.dll")]
+    static extern bool AssignProcessToJobObject(SafeFileHandle job, SafeProcessHandle process);
+
+    [DllImport("kernel32.dll")]
+    static extern bool TerminateJobObject(SafeFileHandle job, uint exitCode);
 }
