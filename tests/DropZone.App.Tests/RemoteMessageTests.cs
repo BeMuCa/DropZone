@@ -180,4 +180,52 @@ public sealed class RemoteMessageTests : IAsyncLifetime
         Assert.False(Directory.Exists(Path.Combine(_service.Settings.ReceivedFolder, "Contracts")));
         Assert.Contains(_service.History.Entries, e => e.Text == "folder Contracts");
     }
+
+    [Theory]
+    [InlineData(true, true, true, 1)]
+    [InlineData(false, true, true, 0)]
+    [InlineData(true, false, true, 0)]
+    [InlineData(true, true, false, 0)]
+    public async Task Text_goes_into_the_clipboard_only_when_wanted_and_from_a_paired_device(
+        bool on, bool paired, bool verified, int expected)
+    {
+        var clipboard = new List<string>();
+        _service.ToClipboard = clipboard.Add;
+        _service.Settings.ReceivedTextToClipboard = on;
+        if (!paired) _service.Settings.PairedDevices.Clear();
+
+        await Say("https://example.com", verified);
+        await Say("DropZone: started Timer.", verified);
+
+        Assert.Equal(expected, clipboard.Count);
+        Assert.Contains(_service.History.Entries, e => e.Text == "https://example.com");
+    }
+
+    [Fact]
+    public async Task The_clipboard_is_sent_as_text_or_as_a_png_file()
+    {
+        var phone = new Peer("phone", _phoneInfo.Fingerprint, IPAddress.Loopback, _phoneInfo.Port!.Value, "https");
+        _phone.DownloadFolder = () => Path.Combine(_root, "phone");
+
+        Assert.Equal("text", await _service.SendClipboardAsync(phone, new ClipboardContent([], "words"), null, default));
+        Assert.Equal("image", await _service.SendClipboardAsync(phone, new ClipboardContent([], Png: [1, 2, 3]), null, default));
+
+        Assert.Equal("words", (await PhoneGets(1)).Single());
+        var picture = Directory.GetFiles(Path.Combine(_root, "phone"), "Clipboard *.png", SearchOption.AllDirectories).Single();
+        Assert.Equal([1, 2, 3], await File.ReadAllBytesAsync(picture));
+        Assert.False(Directory.Exists(_service.History.Entries.First(e => e.Files.Count > 0).Folder)); // the temporary copy
+    }
+
+    [Fact]
+    public async Task Without_a_visible_last_recipient_the_clipboard_goes_nowhere()
+    {
+        var none = await Assert.ThrowsAsync<InvalidOperationException>(() => _service.FindLastRecipientAsync(default));
+        Assert.Contains("No device", none.Message);
+
+        _service.RememberRecipient(new Peer("phone", _phoneInfo.Fingerprint, IPAddress.Loopback, 1, "https"));
+        Assert.Equal("phone", Settings.Load().SendClipboardTo?.Alias);
+
+        var gone = await Assert.ThrowsAsync<InvalidOperationException>(() => _service.FindLastRecipientAsync(default));
+        Assert.Contains("phone is not visible", gone.Message);
+    }
 }

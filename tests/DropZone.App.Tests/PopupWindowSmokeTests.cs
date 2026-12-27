@@ -15,7 +15,7 @@ namespace DropZone.App.Tests;
 [Collection("settings folder")]
 public class PopupWindowSmokeTests
 {
-    static T OnStaThread<T>(Func<T> action)
+    internal static T OnStaThread<T>(Func<T> action)
     {
         T result = default!;
         Exception? failure = null;

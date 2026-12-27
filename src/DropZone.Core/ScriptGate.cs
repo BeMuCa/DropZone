@@ -74,6 +74,8 @@ public static class ScriptGate
         return new ScriptGateDecision(ScriptGateOutcome.Allowed, script, command.Arguments, "Started");
     }
 
+    public const string HelpReplyPrefix = "DropZone commands you can send:";
+
     /// <summary>The reply sent when a device asks what it may run.</summary>
     public static string BuildHelpReply(bool allowRemoteScripts, ScriptRegistry registry)
     {
@@ -85,7 +87,7 @@ public static class ScriptGate
             return "DropZone: no scripts are enabled for remote start yet.";
 
         var lines = callable.Select(s => $"  {s.HowToCall}");
-        return "DropZone commands you can send:\n" + string.Join("\n", lines) +
+        return HelpReplyPrefix + "\n" + string.Join("\n", lines) +
                "\n\nSend the name on its own, with any arguments after it.";
     }
 }

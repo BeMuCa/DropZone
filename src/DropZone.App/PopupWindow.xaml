@@ -709,6 +709,63 @@
                         </ScrollViewer>
                     </DockPanel>
                 </TabItem>
+
+                <!-- ============ MORE ============ -->
+                <TabItem Header="More">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,10,0,0">
+                        <StackPanel>
+                            <Border Style="{StaticResource Card}">
+                                <StackPanel>
+                                    <Grid>
+                                        <StackPanel>
+                                            <TextBlock Text="iPhone shortcuts" Style="{StaticResource SectionTitle}" Margin="0"/>
+                                            <TextBlock Style="{StaticResource Muted}" Margin="0,3,60,0"
+                                                       Text="Lets the Shortcuts app send files into a folder and start scripts ticked Remote"/>
+                                        </StackPanel>
+                                        <ToggleButton x:Name="ShortcutsSwitch" Style="{StaticResource Switch}"
+                                                      HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                      Checked="Shortcuts_Changed" Unchecked="Shortcuts_Changed"/>
+                                    </Grid>
+                                    <TextBlock Style="{StaticResource Muted}" Margin="0,9,0,0" Foreground="{StaticResource Danger}"
+                                               Text="Not encrypted: others on the same network can read the token and the files. Use it only in a network you trust, or through a VPN. Whoever has the token is not asked for a PIN and needs no click here."/>
+                                    <StackPanel x:Name="ShortcutDetails" Margin="0,9,0,0">
+                                        <TextBlock Text="Address (one per network of this PC)" Style="{StaticResource Muted}" Margin="0,0,0,3"/>
+                                        <TextBox x:Name="ShortcutAddressBox" IsReadOnly="True" FontFamily="Consolas"/>
+                                        <TextBlock Text="Token" Style="{StaticResource Muted}" Margin="0,8,0,3"/>
+                                        <TextBox x:Name="ShortcutTokenBox" IsReadOnly="True" FontFamily="Consolas"/>
+                                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                            <Button x:Name="CopyTokenButton" Style="{StaticResource Ghost}" Content="Copy token"
+                                                    Click="CopyToken_Click"/>
+                                            <Button x:Name="RenewTokenButton" Style="{StaticResource Ghost}" Content="Renew token"
+                                                    Margin="5,0,0,0" Click="RenewToken_Click"
+                                                    ToolTip="Shortcuts that use the old token stop working"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}">
+                                <StackPanel>
+                                    <TextBlock Text="Clipboard" Style="{StaticResource SectionTitle}"/>
+                                    <Grid>
+                                        <TextBlock Style="{StaticResource Muted}" Margin="0,0,140,0"
+                                                   Text="Hotkey that sends the clipboard to the device you last sent to (empty: off)"/>
+                                        <TextBox x:Name="HotkeyBox" Width="130" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                 ToolTip="For example Ctrl+Alt+V"
+                                                 LostFocus="Hotkey_LostFocus" KeyDown="Hotkey_KeyDown"/>
+                                    </Grid>
+                                    <Grid Margin="0,12,0,0">
+                                        <TextBlock Style="{StaticResource Muted}" Margin="0,0,60,0" VerticalAlignment="Center"
+                                                   Text="Put received text straight into the clipboard, from paired devices only"/>
+                                        <ToggleButton x:Name="TextToClipboardSwitch" Style="{StaticResource Switch}"
+                                                      HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                      Checked="TextToClipboard_Changed" Unchecked="TextToClipboard_Changed"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
             </TabControl>
         </DockPanel>
     </Border>

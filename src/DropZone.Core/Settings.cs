@@ -1,9 +1,13 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace DropZone.Core;
 
 public sealed record PairedDevice(string Fingerprint, string Alias);
+
+/// <summary>The protocol belongs to it: without encryption anyone could claim the fingerprint.</summary>
+public sealed record LastRecipient(string Fingerprint, string Alias, string Protocol);
 
 public sealed class Settings
 {
@@ -40,6 +44,25 @@ public sealed class Settings
 
     /// <summary>Master switch for running scripts asked for by another device.</summary>
     public bool AllowRemoteScripts { get; set; }
+
+    /// <summary>Answer requests from the iPhone's Shortcuts app, over plain HTTP.</summary>
+    public bool ShortcutsEnabled { get; set; }
+
+    public int ShortcutPort { get; set; } = 53318;
+
+    /// <summary>What every such request has to bring along. Empty lets nobody in.</summary>
+    public string ShortcutToken { get; set; } = "";
+
+    public void RenewShortcutToken() => ShortcutToken = RandomNumberGenerator.GetHexString(32, lowercase: true);
+
+    /// <summary>Sends the clipboard to <see cref="SendClipboardTo"/>, for example "Ctrl+Alt+V". Empty is off.</summary>
+    public string ClipboardHotkey { get; set; } = "";
+
+    /// <summary>The device last sent to from the panel.</summary>
+    public LastRecipient? SendClipboardTo { get; set; }
+
+    /// <summary>Put text from paired devices into the clipboard as it arrives.</summary>
+    public bool ReceivedTextToClipboard { get; set; }
 
     /// <summary>
     /// Extension to command-line prefix. DropZone appends the quoted script path and any

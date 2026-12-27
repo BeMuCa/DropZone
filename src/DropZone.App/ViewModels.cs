@@ -3,7 +3,6 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using System.Text.RegularExpressions;
 using DropZone.Core;
 using DropZone.LocalSend;
 using DropZone.Mtp;
@@ -64,7 +63,7 @@ public sealed class HistoryRow(TransferEntry entry)
     /// <summary>The folder it was filed in; the dated folder a transfer arrives in would only repeat the line.</summary>
     string Location =>
         Entry is { Direction: TransferDirection.Received, Folder: { } folder } &&
-        Path.GetFileName(folder) is var name && !Regex.IsMatch(name, @"^\d{4}-\d\d-\d\d \d\d-\d\d-\d\d ")
+        Path.GetFileName(folder) is var name && !DatedFolder.Is(name)
             ? $" · in {name}"
             : "";
     public string SizeText => IsText ? "" : Human.Bytes(Entry.TotalBytes);

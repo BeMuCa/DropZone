@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using DropZone.Core;
@@ -11,6 +12,8 @@ public partial class App : Application
     TransferService? _service;
     PopupWindow? _popup;
     IpcServer? _ipc;
+    GlobalHotkey? _hotkey;
+    CancellationTokenSource? _clipboardCts;
 
     static Mutex? _singleInstance;
 
@@ -37,7 +40,8 @@ public partial class App : Application
         {
             AskPerson = (question, token) => Dispatcher.InvokeAsync(
                 async () => await AskWindow.ShowAsync(question, "Allow", cancellationToken: token) is not null)
-                .Task.Unwrap()
+                .Task.Unwrap(),
+            ToClipboard = text => Dispatcher.BeginInvoke(() => FillClipboard(text))
         };
 
         _tray = new TaskbarIcon
@@ -68,7 +72,87 @@ public partial class App : Application
         _ipc = new IpcServer(_service);
         _ipc.Start();
 
+        _hotkey = new GlobalHotkey();
+        _hotkey.Pressed += SendClipboard;
+        SetClipboardHotkey(settings.ClipboardHotkey);
+
         SyncTrayIcon();
+    }
+
+    // ---------- clipboard ----------
+
+    /// <summary>Returns what is wrong with the hotkey, which is also shown as a notification: the panel may be gone.</summary>
+    public string? SetClipboardHotkey(string combination)
+    {
+        var problem = _hotkey?.Set(combination);
+        if (problem is not null) Notify(problem);
+        return problem;
+    }
+
+    void Notify(string text) => _tray?.ShowNotification("DropZone", text);
+
+    void FillClipboard(string text)
+    {
+        try
+        {
+            Clipboard.SetDataObject(text);
+        }
+        catch (ExternalException)
+        {
+            Notify("Another program is using the clipboard. The received text is in the history.");
+        }
+    }
+
+    /// <summary>Pressing the hotkey again while a send is on its way cancels it, like the Send button.</summary>
+    async void SendClipboard()
+    {
+        if (_service is null) return;
+        if (_clipboardCts is not null)
+        {
+            _clipboardCts.Cancel();
+            return;
+        }
+
+        ClipboardContent? content;
+        try
+        {
+            content = ClipboardContent.From(Clipboard.GetDataObject());
+        }
+        catch (Exception ex)
+        {
+            Notify(ex is ExternalException
+                ? "Another program is using the clipboard. Try again."
+                : $"The clipboard cannot be read: {ex.Message}");
+            return;
+        }
+
+        if (content is null)
+        {
+            Notify("There is no text, file or image in the clipboard.");
+            return;
+        }
+
+        using var cts = _clipboardCts = new CancellationTokenSource();
+        try
+        {
+            var peer = await _service.FindLastRecipientAsync(cts.Token);
+            var sent = "";
+            await PopupWindow.WithPinAsync(async pin =>
+                sent = await _service.SendClipboardAsync(peer, content, pin, cts.Token));
+            Notify($"Clipboard sent to {peer.Alias}: {sent}");
+        }
+        catch (OperationCanceledException)
+        {
+            Notify("Sending the clipboard was cancelled");
+        }
+        catch (Exception ex)
+        {
+            Notify($"The clipboard was not sent: {ex.Message}");
+        }
+        finally
+        {
+            _clipboardCts = null;
+        }
     }
 
     ContextMenu BuildMenu()
@@ -130,6 +214,7 @@ public partial class App : Application
 
     protected override async void OnExit(ExitEventArgs e)
     {
+        _hotkey?.Dispose();
         _ipc?.Dispose();
         if (_service is not null) await _service.DisposeAsync();
         _tray?.Dispose();

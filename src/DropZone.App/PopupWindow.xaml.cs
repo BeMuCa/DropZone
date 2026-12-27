@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -71,7 +72,7 @@ public partial class PopupWindow : Window
                 : $"{i.Sender} tried {i.ScriptName} — {i.Detail}");
 
         // Hiding does not take the focus out of a box, so the last edit would wait for the next visit.
-        IsVisibleChanged += (_, _) => { if (!IsVisible) SaveRules(); };
+        IsVisibleChanged += (_, _) => { if (!IsVisible) { SaveRules(); SaveHotkey(); } };
         Deactivated += (_, _) => { if (PinButton.IsChecked != true) Hide(); };
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape && PinButton.IsChecked != true) Hide(); };
 
@@ -125,11 +126,20 @@ public partial class PopupWindow : Window
         AutoVideosSwitch.IsChecked = _service.Settings.AutoImportVideos;
         AutoAcceptSwitch.IsChecked = _service.Settings.AutoAccept;
         PinBox.Text = _service.Settings.Pin;
+        ShortcutsSwitch.IsChecked = _service.ShortcutPort is not null;
+        ShortcutTokenBox.Text = _service.Settings.ShortcutToken;
+        ShortcutDetails.Visibility = _service.ShortcutPort is null ? Visibility.Collapsed : Visibility.Visible;
+        ShortcutAddressBox.Text = string.Join("\n",
+            PeerDiscovery.UsableInterfaceAddresses().Select(a => $"http://{a}:{_service.ShortcutPort}"));
+        HotkeyBox.Text = _service.Settings.ClipboardHotkey;
+        TextToClipboardSwitch.IsChecked = _service.Settings.ReceivedTextToClipboard;
         _suppressToggleEvents = false;
 
         ReceivingHint.Text = _service.IsReceiving
             ? $"Visible as \"{_service.Settings.Alias}\" on this network"
-            : "Other devices cannot send to this PC";
+            : _service.ShortcutPort is null
+                ? "Other devices cannot send to this PC"
+                : "Only iPhone shortcuts can send to this PC";
     }
 
     // ---------- peers ----------
@@ -291,7 +301,7 @@ public partial class PopupWindow : Window
     CancellationTokenSource? _sendCts;
 
     /// <summary>Runs a send, asking for the PIN when the other device wants one.</summary>
-    static async Task WithPinAsync(Func<string?, Task> send)
+    internal static async Task WithPinAsync(Func<string?, Task> send)
     {
         string? pin = null;
         while (true)
@@ -347,6 +357,7 @@ public partial class PopupWindow : Window
             await WithPinAsync(pin => _service.SendAsync(target.Peer, paths, progress, cts.Token, pin));
 
             _sendCts = null;
+            _service.RememberRecipient(target.Peer);
             StatusLine.Text = $"Sent {paths.Count} item(s) to {target.Peer.Alias}";
             ClearFiles_Click(sender, e);
         }
@@ -381,6 +392,7 @@ public partial class PopupWindow : Window
         try
         {
             await WithPinAsync(pin => _service.SendTextAsync(target.Peer, text, pin: pin));
+            _service.RememberRecipient(target.Peer);
             StatusLine.Text = $"Message sent to {target.Peer.Alias}";
             MessageBox.Clear();
         }
@@ -866,6 +878,79 @@ public partial class PopupWindow : Window
         if (_suppressToggleEvents) return;
 
         _service.Settings.AllowRemoteScripts = RemoteScriptsSwitch.IsChecked == true;
+        _service.Settings.Save();
+    }
+
+    // ---------- more ----------
+
+    async void Shortcuts_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressToggleEvents) return;
+
+        try
+        {
+            await _service.SetShortcutsAsync(ShortcutsSwitch.IsChecked == true);
+            _service.Settings.ShortcutsEnabled = _service.ShortcutPort is not null;
+            _service.Settings.Save();
+        }
+        catch (Exception ex)
+        {
+            StatusLine.Text = ex.Message;
+        }
+
+        RefreshSwitches();
+    }
+
+    void CopyToken_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Clipboard.SetDataObject(_service.Settings.ShortcutToken);
+            StatusLine.Text = "Token copied";
+        }
+        catch (ExternalException)
+        {
+            StatusLine.Text = "Another program is using the clipboard. Try again.";
+        }
+    }
+
+    void RenewToken_Click(object sender, RoutedEventArgs e)
+    {
+        _service.Settings.RenewShortcutToken();
+        _service.Settings.Save();
+        RefreshSwitches();
+        StatusLine.Text = "New token. Shortcuts with the old one no longer work.";
+    }
+
+    void Hotkey_LostFocus(object sender, RoutedEventArgs e) => SaveHotkey();
+
+    void Hotkey_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter) SaveHotkey();
+    }
+
+    void SaveHotkey()
+    {
+        var wanted = HotkeyBox.Text.Trim();
+        if (wanted == _service.Settings.ClipboardHotkey) return;
+
+        if ((Application.Current as App)?.SetClipboardHotkey(wanted) is { } problem)
+        {
+            StatusLine.Text = problem;
+            HotkeyBox.Text = _service.Settings.ClipboardHotkey;
+            return;
+        }
+
+        _service.Settings.ClipboardHotkey = wanted;
+        _service.Settings.Save();
+        StatusLine.Text = wanted.Length == 0 ? "Hotkey off" : $"{wanted} sends the clipboard";
+    }
+
+    void TextToClipboard_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressToggleEvents) return;
+
+        _service.Settings.ReceivedTextToClipboard = TextToClipboardSwitch.IsChecked == true;
         _service.Settings.Save();
     }
 

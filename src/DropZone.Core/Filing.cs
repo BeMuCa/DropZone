@@ -1,5 +1,6 @@
 using System.IO;
 using System.IO.Enumeration;
+using System.Text.RegularExpressions;
 
 namespace DropZone.Core;
 
@@ -83,6 +84,12 @@ public static class SafeFolder
         segment.Length > 0 && segment == segment.Trim() && !segment.EndsWith('.') &&
         segment.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 &&
         !Reserved.Contains(segment.Split('.')[0].TrimEnd());
+}
+
+/// <summary>The folder a transfer arrives in: when, and from whom.</summary>
+public static class DatedFolder
+{
+    public static bool Is(string name) => Regex.IsMatch(name, @"^\d{4}-\d\d-\d\d \d\d-\d\d-\d\d ");
 }
 
 /// <summary>Reads "folder Invoices" out of a message. Only a message that is nothing else counts.</summary>

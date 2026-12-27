@@ -23,14 +23,15 @@ public sealed class ReceivedFiler(Settings settings, TransferHistory history, Ti
     readonly Dictionary<string, string> _next = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Files a transfer that just finished and records it.</summary>
-    public void Take(CompletedTransfer transfer)
+    /// <param name="into">The folder that came with the transfer itself.</param>
+    public TransferEntry Take(CompletedTransfer transfer, string? into = null)
     {
         lock (_gate)
         {
             // Without a certificate the fingerprint is only a claim, so nothing may hang on it.
             // What broke off is only noticed when the next transfer starts, which is the one that was meant.
             var sender = transfer is { SenderVerified: true, Interrupted: false } ? transfer.Sender.Fingerprint : null;
-            var asked = sender is not null && _next.Remove(sender, out var folder) ? folder : null;
+            var asked = into ?? (sender is not null && _next.Remove(sender, out var folder) ? folder : null);
             var rules = settings.FilingRules;
 
             var items = transfer.Files.Select(f =>
@@ -59,6 +60,7 @@ public sealed class ReceivedFiler(Settings settings, TransferHistory history, Ti
 
             history.Add(entry);
             if (sender is not null) _last[sender] = new Last(entry, items, transfer.Folder, _time.GetUtcNow());
+            return entry;
         }
     }
 

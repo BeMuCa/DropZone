@@ -22,6 +22,7 @@ public sealed class TransferService : IAsyncDisposable
 
     LocalSendReceiver? _receiver;
     PeerDiscovery? _discovery;
+    ShortcutServer? _shortcuts;
 
     readonly ReceivedFiler _filer;
     readonly PendingReplies _replies = new();
@@ -31,6 +32,10 @@ public sealed class TransferService : IAsyncDisposable
     public ScriptRegistry Scripts { get; }
 
     public bool IsReceiving => _receiver is not null;
+
+    /// <summary>Where Shortcuts requests are answered, or null while that is off.</summary>
+    public int? ShortcutPort => _shortcuts?.Port;
+
     public IReadOnlyList<Peer> Peers => _discovery?.Peers.ToList() ?? [];
 
     public event Action? PeersChanged;
@@ -67,6 +72,9 @@ public sealed class TransferService : IAsyncDisposable
     /// </summary>
     public Func<string, CancellationToken, Task<bool>>? AskPerson { get; set; }
 
+    /// <summary>Puts a text into this PC's clipboard and tells the person there if that fails.</summary>
+    public Action<string>? ToClipboard { get; set; }
+
     /// <summary>Set when something started but degraded — shown in the UI rather than thrown.</summary>
     public string? StartupWarning { get; private set; }
 
@@ -91,6 +99,18 @@ public sealed class TransferService : IAsyncDisposable
             catch (InvalidOperationException ex)
             {
                 StartupWarning = ex.Message;
+            }
+        }
+
+        if (Settings.ShortcutsEnabled)
+        {
+            try
+            {
+                await SetShortcutsAsync(true);
+            }
+            catch (InvalidOperationException ex)
+            {
+                StartupWarning = StartupWarning is null ? ex.Message : $"{StartupWarning} {ex.Message}";
             }
         }
 
@@ -148,6 +168,44 @@ public sealed class TransferService : IAsyncDisposable
         }
     }
 
+    public async Task SetShortcutsAsync(bool on)
+    {
+        if (on == _shortcuts is not null) return;
+
+        if (on)
+        {
+            if (Settings.ShortcutToken.Length == 0)
+            {
+                Settings.RenewShortcutToken();
+                Settings.Save();
+            }
+
+            var server = new ShortcutServer(Settings, _filer, Scripts);
+            server.Filed += () => HistoryChanged?.Invoke();
+            server.ScriptInvoked += invocation => ScriptInvoked?.Invoke(invocation);
+
+            try
+            {
+                await server.StartAsync(Settings.ShortcutPort);
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or ArgumentOutOfRangeException)
+            {
+                await server.DisposeAsync();
+                throw new InvalidOperationException(
+                    $"Shortcuts cannot use port {Settings.ShortcutPort} ({ex.InnerException?.Message ?? ex.Message}). " +
+                    "Change ShortcutPort in settings.json if another program needs it.");
+            }
+
+            _shortcuts = server;
+        }
+        else
+        {
+            var server = _shortcuts;
+            _shortcuts = null;
+            if (server is not null) await server.DisposeAsync();
+        }
+    }
+
     Task<bool> ApproveAsync(PrepareUploadRequest request, CancellationToken cancellationToken)
     {
         if (Settings.AutoAccept) return Task.FromResult(true);
@@ -202,6 +260,11 @@ public sealed class TransferService : IAsyncDisposable
         {
             AddToHistory(message);
             HistoryChanged?.Invoke();
+
+            // What another DropZone answers to a command is news, not something to paste.
+            if (Settings.ReceivedTextToClipboard && IsPaired(message) &&
+                !message.Text.StartsWith("DropZone: ") && !message.Text.StartsWith(ScriptGate.HelpReplyPrefix))
+                ToClipboard?.Invoke(message.Text);
             return;
         }
 
@@ -374,9 +437,10 @@ public sealed class TransferService : IAsyncDisposable
     }
 
     /// <summary>Sends a plain text message — this is how a script is triggered on another device.</summary>
-    public async Task SendTextAsync(Peer peer, string text, string? pin = null)
+    public async Task SendTextAsync(
+        Peer peer, string text, string? pin = null, CancellationToken cancellationToken = default)
     {
-        await new LocalSendSender(_self, _certificate).SendTextAsync(peer, text, pin: pin);
+        await new LocalSendSender(_self, _certificate).SendTextAsync(peer, text, cancellationToken, pin);
 
         History.Add(new TransferEntry
         {
@@ -386,6 +450,73 @@ public sealed class TransferService : IAsyncDisposable
         });
 
         HistoryChanged?.Invoke();
+    }
+
+    /// <summary>Makes a device the one the clipboard is sent to.</summary>
+    public void RememberRecipient(Peer peer)
+    {
+        var recipient = new LastRecipient(peer.Fingerprint, peer.Alias, peer.Protocol);
+        if (recipient == Settings.SendClipboardTo) return;
+
+        Settings.SendClipboardTo = recipient;
+        Settings.Save();
+    }
+
+    /// <summary>The device last sent to, which gets a few seconds to show up again.</summary>
+    public async Task<Peer> FindLastRecipientAsync(CancellationToken cancellationToken)
+    {
+        if (Settings.SendClipboardTo is not { } wanted)
+            throw new InvalidOperationException(
+                "No device to send the clipboard to yet. Send something from the Send tab first.");
+
+        for (var i = 0; i < 15; i++)
+        {
+            if (Peers.FirstOrDefault(p => IsSame(p, wanted)) is { } peer) return peer;
+
+            if (i % 5 == 0) await ScanAsync(cancellationToken: cancellationToken);
+            await Task.Delay(200, cancellationToken);
+        }
+
+        throw new InvalidOperationException(
+            $"{wanted.Alias} is not visible on this network. Is LocalSend or DropZone open there?");
+    }
+
+    internal static bool IsSame(Peer peer, LastRecipient wanted) =>
+        peer.Fingerprint.Equals(wanted.Fingerprint, StringComparison.OrdinalIgnoreCase) && peer.Protocol == wanted.Protocol;
+
+    /// <returns>What the other device took, for the person who pressed the hotkey.</returns>
+    public async Task<string> SendClipboardAsync(
+        Peer peer, ClipboardContent content, string? pin, CancellationToken cancellationToken)
+    {
+        if (content.Text is { } text)
+        {
+            await SendTextAsync(peer, text, pin, cancellationToken);
+            return "text";
+        }
+
+        if (content.Png is not { } png)
+            return (await SendAsync(peer, content.Files, null, cancellationToken, pin)).ToString();
+
+        // Only files can be sent, so the image becomes one for as long as that takes.
+        var folder = Directory.CreateTempSubdirectory("DropZone-clipboard-").FullName;
+        try
+        {
+            var path = Path.Combine(folder, $"Clipboard {DateTime.Now:yyyy-MM-dd HH-mm-ss}.png");
+            await File.WriteAllBytesAsync(path, png, cancellationToken);
+            await SendAsync(peer, [path], null, cancellationToken, pin);
+            return "image";
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // It is in the temp folder; whether it was sent does not depend on it.
+            }
+        }
     }
 
     /// <summary>
@@ -434,6 +565,7 @@ public sealed class TransferService : IAsyncDisposable
         AutoImport.Dispose();
         _discovery?.Dispose();
         if (_receiver is not null) await _receiver.DisposeAsync();
+        if (_shortcuts is not null) await _shortcuts.DisposeAsync();
         _certificate.Dispose();
     }
 }
