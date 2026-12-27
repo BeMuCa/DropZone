@@ -81,9 +81,15 @@ public sealed class AutoImporter(IPhoneSource source, Settings settings, PhoneGa
         }
 
         _absences = 0;
+        if (!status.Unlocked)
+        {
+            _fruitless = 0; // locking is why the last tries brought nothing
+            return;
+        }
+
         photos &= !_photosDone;
         videos &= !_videosDone;
-        if (!status.Unlocked || (!photos && !videos)) return;
+        if (!photos && !videos) return;
 
         MediaKind? kind = photos && videos ? null : photos ? MediaKind.Photo : MediaKind.Video;
         string? result;
@@ -142,7 +148,7 @@ public sealed class AutoImporter(IPhoneSource source, Settings settings, PhoneGa
                     ? $"{phone}: nothing new to import"
                     : $"{phone}: {copied} new file(s) imported, {Human.Bytes(done.BytesCopied)}", true);
         }
-        catch (OperationCanceledException)
+        catch (Exception) when (import.IsCancellationRequested)
         {
             return ($"{phone}: import stopped", true);
         }

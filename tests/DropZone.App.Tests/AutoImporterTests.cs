@@ -123,6 +123,20 @@ public sealed class AutoImporterTests : IDisposable
     }
 
     [Fact]
+    public async Task A_phone_that_keeps_locking_is_not_given_up()
+    {
+        _phone.Unread = 1;
+        _phone.Broken = "a.HEIC";
+        _phone.Library.RemoveAll(i => i.Name != "a.HEIC");
+        for (var i = 0; i < 5; i++) await Look(Ready, Locked);
+        Assert.Empty(_results);
+
+        (_phone.Unread, _phone.Broken) = (0, null);
+        await Look(Ready);
+        Assert.Single(_phone.Copied, "a.HEIC");
+    }
+
+    [Fact]
     public async Task Switches_changed_while_the_phone_is_there_count_at_the_next_look()
     {
         await Look(Ready);
