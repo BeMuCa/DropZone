@@ -62,6 +62,36 @@ public sealed class ScriptRunTests : IDisposable
         Assert.True(run.Ended - run.Started > TimeSpan.FromSeconds(1));
     }
 
+    [Theory]
+    [InlineData("cmd /c")]
+    [InlineData("CMD.exe /d /C")]
+    [InlineData("cmd /c call")]
+    public async Task Every_form_of_a_cmd_interpreter_runs_the_script(string interpreter)
+    {
+        var registry = new ScriptRegistry(_dir, "", new Dictionary<string, string> { [".cmd"] = interpreter });
+
+        var run = await Ended(registry.Run(registry.Create("in a row.cmd", "@echo got %~1\r\n@exit /b 5"), "\"x y\""));
+
+        Assert.Equal("got x y\n", run.Output);
+        Assert.Equal(5, run.ExitCode);
+    }
+
+    [Fact]
+    public async Task A_program_behind_cmd_gets_the_script()
+    {
+        var registry = new ScriptRegistry(_dir, "", new Dictionary<string, string>
+        {
+            [".ps1"] = "cmd /c powershell -NoProfile -ExecutionPolicy Bypass -File"
+        });
+
+        Assert.Equal("got x y\n", (await Ended(
+            registry.Run(registry.Create("in a row.ps1", "\"got $($args[0])\""), "\"x y\""))).Output);
+    }
+
+    [Fact]
+    public void An_open_quote_is_refused() =>
+        Assert.Throws<ArgumentException>(() => Start("q.cmd", "@echo %1", "5\" disk"));
+
     [Fact]
     public async Task Stopping_ends_the_children_too()
     {
@@ -118,6 +148,7 @@ public sealed class ScriptRunTests : IDisposable
     [Theory]
     [InlineData("x", "")]
     [InlineData("x", "\r\n")]
+    [InlineData("x", "\r\n\r\n")]
     [InlineData("€", "\n")]
     public void One_endless_line_keeps_its_end(string piece, string ending)
     {

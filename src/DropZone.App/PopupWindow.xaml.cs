@@ -635,8 +635,9 @@ public partial class PopupWindow : Window
         if ((sender as FrameworkElement)?.Tag is not RunRow row) return;
 
         // Ending a whole process tree takes long enough to be felt.
-        var stopped = await Task.Run(row.Run.Stop);
-        StatusLine.Text = stopped ? $"Stopped {row.Title}" : $"{row.Title} was not stopped: {row.Run.Status}";
+        await Task.Run(row.Run.Stop);
+        await Task.WhenAny(row.Run.Completion, Task.Delay(2000));
+        StatusLine.Text = $"{row.Title}: {row.Run.Status}";
     }
 
     void Unpair_Click(object sender, RoutedEventArgs e)

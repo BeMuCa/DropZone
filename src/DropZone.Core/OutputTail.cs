@@ -59,10 +59,11 @@ sealed class OutputTail
             if (_length > Capacity) kept = kept[^Capacity..];
 
             // The cut fell somewhere inside a line. That line goes, unless it is all there is.
-            if (dropped && kept.Length > 0)
+            if (dropped)
             {
-                if (kept[..^1].IndexOf((byte)'\n') is >= 0 and var newline) kept = kept[(newline + 1)..];
-                else while (kept.Length > 0 && (kept[0] & 0xC0) == 0x80) kept = kept[1..]; // rest of a UTF-8 character
+                if (kept.TrimEnd("\r\n"u8).IndexOf((byte)'\n') is >= 0 and var newline) kept = kept[(newline + 1)..];
+                else
+                    for (var i = 0; i < 3 && (kept[0] & 0xC0) == 0x80; i++) kept = kept[1..]; // rest of a UTF-8 character
             }
 
             var text = new StringBuilder(dropped ? Dropped : "");

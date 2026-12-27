@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace DropZone.Core;
 
@@ -188,6 +189,8 @@ public sealed class ScriptRegistry(
         var isCmd = Path.GetFileNameWithoutExtension(executable).Equals("cmd", StringComparison.OrdinalIgnoreCase);
         if (isCmd && tail.IndexOfAny(CmdOperators) >= 0)
             throw new ArgumentException($"Batch scripts do not take arguments containing {string.Join(' ', "&|<>^%")}");
+        if (isCmd && tail.Count(c => c == '"') % 2 != 0)
+            throw new ArgumentException("A quote in the arguments is not closed.");
 
         var info = new ProcessStartInfo(executable, $"{leadingArgs}\"{script.Path}\"{tail}")
         {
@@ -196,7 +199,12 @@ public sealed class ScriptRegistry(
             WorkingDirectory = Path.GetDirectoryName(script.Path)!
         };
 
-        return Remember(isCmd ? StartBatch(script, arguments, info, leadingArgs, tail) : Start(script, arguments, info));
+        // Everything after /c is one command line of cmd's own: "cmd /c node" has more than the script in it.
+        var command = isCmd ? Regex.Match(info.Arguments, "^(.*?/[ck]) *(.*)$", RegexOptions.IgnoreCase | RegexOptions.Singleline) : Match.Empty;
+
+        return Remember(command.Success
+            ? StartBatch(script, arguments, info, command.Groups[1].Value, command.Groups[2].Value)
+            : Start(script, arguments, info));
     }
 
     static ScriptRun Start(ScriptInfo script, string? arguments, ProcessStartInfo info)
@@ -215,13 +223,13 @@ public sealed class ScriptRegistry(
     /// Redirecting any stream takes the console input away as well, and then "timeout" refuses to
     /// wait. So cmd itself sends the output of a batch file to us. It strips the outermost quotes.
     /// </summary>
-    static ScriptRun StartBatch(ScriptInfo script, string? arguments, ProcessStartInfo info, string leadingArgs, string tail)
+    static ScriptRun StartBatch(ScriptInfo script, string? arguments, ProcessStartInfo info, string switches, string command)
     {
         var name = $"DropZone.Run.{Guid.NewGuid():N}";
         var output = new NamedPipeServerStream(
             name, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
 
-        info.Arguments = $"{leadingArgs}\"\"{script.Path}\"{tail} >\\\\.\\pipe\\{name} 2>&1\"";
+        info.Arguments = $"{switches} \"{command} >\\\\.\\pipe\\{name} 2>&1\"";
         try
         {
             // Listening before the start: a short batch file is gone again before we would get to it.
