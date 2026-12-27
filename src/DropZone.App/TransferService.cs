@@ -405,7 +405,8 @@ public sealed class TransferService : IAsyncDisposable
                 "Receiving is off, so the answer would never arrive. Turn receiving on first.");
 
         return await _replies.AskAsync(
-            peer.Address.ToString(), () => SendTextAsync(peer, text, recordInHistory: false), timeout);
+            peer.Address.ToString(),
+            limit => new LocalSendSender(_self, _certificate).SendTextAsync(peer, text, limit), timeout);
     }
 
     public PhoneStatus PhoneStatus() => _phone.Status();

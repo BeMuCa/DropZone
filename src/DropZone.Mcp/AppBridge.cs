@@ -30,7 +30,8 @@ static class AppBridge
             return null;
         }
 
-        await using var writer = new StreamWriter(pipe, leaveOpen: true) { AutoFlush = true };
+        // Not disposed: it holds nothing back, and disposing it throws once the app has gone.
+        var writer = new StreamWriter(pipe, leaveOpen: true) { AutoFlush = true };
         using var reader = new StreamReader(pipe, leaveOpen: true);
 
         try

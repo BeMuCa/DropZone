@@ -11,20 +11,22 @@ public sealed class PendingReplies
 {
     readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _waiting = new();
 
-    /// <summary>Null when no answer came in time.</summary>
-    public async Task<string?> AskAsync(string address, Func<Task> send, TimeSpan timeout)
+    /// <summary>Null when no answer came in time, which includes the time the sending takes.</summary>
+    public async Task<string?> AskAsync(string address, Func<CancellationToken, Task> send, TimeSpan timeout)
     {
         var waiter = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!_waiting.TryAdd(address, waiter))
             throw new InvalidOperationException("That device has not answered the last question yet. Try again in a moment.");
 
+        using var limit = new CancellationTokenSource(timeout);
         try
         {
-            await send();
-
-            return await Task.WhenAny(waiter.Task, Task.Delay(timeout)) == waiter.Task
-                ? await waiter.Task
-                : null;
+            await send(limit.Token);
+            return await waiter.Task.WaitAsync(limit.Token);
+        }
+        catch (OperationCanceledException) when (limit.IsCancellationRequested)
+        {
+            return null;
         }
         finally
         {

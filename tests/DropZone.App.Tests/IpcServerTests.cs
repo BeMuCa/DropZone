@@ -37,4 +37,17 @@ public sealed class IpcServerTests : IDisposable
         Assert.False(answer.Ok);
         Assert.Contains("is not an IPv4 address", answer.Text);
     }
+
+    [Theory]
+    [InlineData("10", "script ended: hello, exit code 3\n\nhi x")]
+    [InlineData("0", "still running")]
+    public async Task Running_a_script_tells_how_it_ended_within_the_wait(string seconds, string expected)
+    {
+        _service.Scripts.Create("hello.cmd", "@ping -n 2 127.0.0.1 >nul\r\n@echo hi %1\r\n@exit /b 3");
+
+        var answer = await Ask("run_script", ("name", "hello"), ("arguments", "x"), ("seconds", seconds));
+
+        Assert.True(answer.Ok);
+        Assert.Contains(expected, answer.Text);
+    }
 }
