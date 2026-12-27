@@ -142,7 +142,8 @@ Scripts tab shows the exact text to send for each script, so you never have to o
 to find out.
 
 When the script has ended, a second message follows with its exit code and the end of its output,
-as much as fits into one message (8 KB).
+as much as fits into one message (8 KB). A phone takes no message while it still shows the last one,
+so DropZone keeps trying for 10 minutes.
 
 Send **`help`** and DropZone texts back the list of everything you are allowed to start.
 

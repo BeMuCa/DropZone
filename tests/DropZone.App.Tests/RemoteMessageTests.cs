@@ -82,14 +82,12 @@ public sealed class RemoteMessageTests : IAsyncLifetime
         Assert.Empty(_onPhone);
     }
 
-    [Fact]
-    public async Task A_busy_phone_gets_the_report_a_little_later()
+    /// <summary>A phone that answers each message as told, after a while if need be, and notes what it was sent.</summary>
+    async Task QuickReportsTo(Func<int, HttpContext, Task<int>> answer, Func<ConcurrentQueue<string>, Task> check)
     {
         _service.Scripts.Create("quick.cmd", "@echo done");
         _service.Scripts.SetRemoteEnabled("quick.cmd", true);
 
-        // Takes "started", is busy showing it, then takes the report.
-        var answers = new Queue<int>([204, 409, 204]);
         var asked = new ConcurrentQueue<string>();
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = Path.GetTempPath() });
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -99,7 +97,7 @@ public sealed class RemoteMessageTests : IAsyncLifetime
         {
             var request = await context.Request.ReadFromJsonAsync<PrepareUploadRequest>(LocalSendJson.Options);
             asked.Enqueue(request!.Files.Values.Single().Preview!);
-            context.Response.StatusCode = answers.Dequeue();
+            context.Response.StatusCode = await answer(asked.Count, context);
         });
         await phone.StartAsync();
 
@@ -107,11 +105,69 @@ public sealed class RemoteMessageTests : IAsyncLifetime
         {
             Alias = "phone", Fingerprint = _phoneInfo.Fingerprint, Protocol = "http", Port = new Uri(phone.Urls.Single()).Port
         }, "127.0.0.1", true));
-        for (var i = 0; i < 200 && asked.Count < 3; i++) await Task.Delay(50);
+        await check(asked);
+    }
 
-        Assert.Equal("DropZone: started quick.", asked.First());
-        Assert.Equal(3, asked.Count);
-        Assert.All(asked.Skip(1), text => Assert.StartsWith("DropZone: script ended: quick, exit code 0", text));
+    [Fact]
+    public async Task A_phone_that_stays_busy_for_long_still_gets_the_report()
+    {
+        _service.ReportPauses = [TimeSpan.FromMilliseconds(5), TimeSpan.FromMilliseconds(10)];
+
+        // Takes "started", is busy showing it, then takes the report.
+        await QuickReportsTo((count, _) => Task.FromResult(count is 1 or 12 ? 204 : 409), async asked =>
+        {
+            for (var i = 0; i < 200 && asked.Count < 12; i++) await Task.Delay(50);
+            await Task.Delay(200);
+
+            Assert.Equal("DropZone: started quick.", asked.First());
+            Assert.Equal(12, asked.Count);
+            Assert.All(asked.Skip(1), text => Assert.StartsWith("DropZone: script ended: quick, exit code 0", text));
+        });
+    }
+
+    [Fact]
+    public async Task A_phone_that_is_never_free_is_given_up_after_the_limit()
+    {
+        _service.ReportPauses = [TimeSpan.FromMilliseconds(50)];
+        _service.ReportLimit = TimeSpan.FromMilliseconds(500);
+
+        await QuickReportsTo((count, _) => Task.FromResult(count == 1 ? 204 : 409), async asked =>
+        {
+            for (var i = 0; i < 200 && asked.Count < 2; i++) await Task.Delay(50);
+            await Task.Delay(1000);
+            var tries = asked.Count;
+            await Task.Delay(300);
+            Assert.InRange(tries, 3, 12);
+            Assert.Equal(tries, asked.Count);
+        });
+    }
+
+    [Fact]
+    public async Task The_report_waits_longer_than_other_replies_and_holds_up_nothing()
+    {
+        _service.ReplyLimit = TimeSpan.FromMilliseconds(700);
+        var givenUp = new ConcurrentQueue<int>();
+        var closed = new TaskCompletionSource<bool>();
+
+        // The person closes neither "started" nor the report for a while.
+        await QuickReportsTo(async (count, context) =>
+        {
+            if (count > 2) return 204;
+            try { await Task.Delay(2000, context.RequestAborted); }
+            catch (OperationCanceledException) { givenUp.Enqueue(count); }
+            if (count == 2) closed.TrySetResult(true);
+            return 204;
+        }, async asked =>
+        {
+            for (var i = 0; i < 200 && asked.Count < 2; i++) await Task.Delay(50);
+
+            await Say("help");
+            Assert.Contains("quick", (await PhoneGets(1)).Single());
+            Assert.False(closed.Task.IsCompleted);
+
+            await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal([1], givenUp);
+        });
     }
 
     [Fact]

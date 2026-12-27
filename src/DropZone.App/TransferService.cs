@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
@@ -278,6 +279,7 @@ public sealed class TransferService : IAsyncDisposable
     /// <summary>
     /// Tells the device that its script started, and later how it ended. A phone takes no message while
     /// it still shows the last one, which is likely after a short script, so the second is repeated.
+    /// Nothing waits for this: every script reports on its own.
     /// </summary>
     async Task ReportAsync(ReceivedText message, ScriptRun run)
     {
@@ -285,23 +287,29 @@ public sealed class TransferService : IAsyncDisposable
         await run.Completion;
 
         var report = ScriptReport.Of(run, LocalSendProtocol.MaxMessageBytes);
-        foreach (var pause in ReportRetries)
+        var ended = Stopwatch.StartNew();
+        for (var i = 0; ; i++)
         {
-            if (await ReplyAsync(message, report)) return;
-            await Task.Delay(pause);
+            var left = ReportLimit - ended.Elapsed;
+            if (left <= TimeSpan.Zero || await ReplyAsync(message, report, left)) return;
+            await Task.Delay(ReportPauses[Math.Min(i, ReportPauses.Length - 1)]);
         }
-
-        await ReplyAsync(message, report);
     }
 
-    /// <summary>A device that takes a reply and never answers must not hold up the next one.</summary>
-    static readonly TimeSpan ReplyLimit = TimeSpan.FromSeconds(30);
+    /// <summary>A device that takes a reply and never answers must not hold up the report that follows.</summary>
+    internal TimeSpan ReplyLimit { get; set; } = TimeSpan.FromSeconds(30);
 
-    static readonly TimeSpan[] ReportRetries = [.. new[] { 2, 5, 10, 20, 30 }.Select(s => TimeSpan.FromSeconds(s))];
+    /// <summary>
+    /// Long, because a phone may answer only when its owner has closed the message, this one or the one before.
+    /// </summary>
+    internal TimeSpan ReportLimit { get; set; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>Between two tries while the phone is busy; the last one repeats.</summary>
+    internal TimeSpan[] ReportPauses { get; set; } = [.. new[] { 2, 5, 10, 20, 30 }.Select(s => TimeSpan.FromSeconds(s))];
 
     /// <summary>Answers the device that sent a command, using the address the request arrived on.</summary>
     /// <returns>False when the device was busy and the reply is worth repeating.</returns>
-    async Task<bool> ReplyAsync(ReceivedText message, string text)
+    async Task<bool> ReplyAsync(ReceivedText message, string text, TimeSpan? patience = null)
     {
         try
         {
@@ -314,7 +322,7 @@ public sealed class TransferService : IAsyncDisposable
                 message.Sender.Port ?? LocalSendProtocol.DefaultPort,
                 message.Sender.Protocol ?? "https");
 
-            using var limit = new CancellationTokenSource(ReplyLimit);
+            using var limit = new CancellationTokenSource(patience ?? ReplyLimit);
             await new LocalSendSender(_self, _certificate).SendTextAsync(peer, text, limit.Token);
         }
         catch (PeerBusyException)
