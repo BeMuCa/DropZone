@@ -33,6 +33,11 @@ public sealed class Settings
     /// </summary>
     public IReadOnlyList<FilingRule> FilingRules { get; set; } = [];
 
+    /// <summary>What to import by itself when an iPhone is attached and unlocked.</summary>
+    public bool AutoImportPhotos { get; set; }
+
+    public bool AutoImportVideos { get; set; }
+
     /// <summary>Master switch for running scripts asked for by another device.</summary>
     public bool AllowRemoteScripts { get; set; }
 

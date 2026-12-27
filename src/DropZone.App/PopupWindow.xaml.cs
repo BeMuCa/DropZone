@@ -60,6 +60,7 @@ public partial class PopupWindow : Window
         foreach (var rule in service.Settings.FilingRules) _rules.Add(rule.Copy());
         InterpreterList.ItemsSource = _interpreters;
 
+        _service.AutoImport.Progress += stage => Dispatcher.BeginInvoke(() => ShowAutoImport(stage));
         _runTimer.Tick += (_, _) => RefreshRuns();
         _service.Scripts.RunsChanged += () => Dispatcher.BeginInvoke(RefreshRuns);
         _service.PeersChanged += () => Dispatcher.Invoke(RefreshPeers);
@@ -120,6 +121,8 @@ public partial class PopupWindow : Window
         _suppressToggleEvents = true;
         ReceiveSwitch.IsChecked = _service.IsReceiving;
         RemoteScriptsSwitch.IsChecked = _service.Settings.AllowRemoteScripts;
+        AutoPhotosSwitch.IsChecked = _service.Settings.AutoImportPhotos;
+        AutoVideosSwitch.IsChecked = _service.Settings.AutoImportVideos;
         AutoAcceptSwitch.IsChecked = _service.Settings.AutoAccept;
         PinBox.Text = _service.Settings.Pin;
         _suppressToggleEvents = false;
@@ -466,6 +469,29 @@ public partial class PopupWindow : Window
 
     // ---------- phone ----------
 
+    void AutoImport_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressToggleEvents) return;
+
+        _service.Settings.AutoImportPhotos = AutoPhotosSwitch.IsChecked == true;
+        _service.Settings.AutoImportVideos = AutoVideosSwitch.IsChecked == true;
+        _service.Settings.Save();
+    }
+
+    void ShowAutoImport(string? stage)
+    {
+        // Late news of an automatic import must not cover a scan started since.
+        if (_phoneLease is not null) return;
+
+        PhoneScanButton.Content = stage is null ? "Scan" : "Stop";
+        if (stage is null) RefreshPhoneStatus();
+        else
+        {
+            PhoneScanButton.IsEnabled = true;
+            PhoneStatusText.Text = stage;
+        }
+    }
+
     async void RefreshPhoneStatus()
     {
         // The phone tolerates one conversation at a time, and a status check disconnects when
@@ -534,6 +560,12 @@ public partial class PopupWindow : Window
         if (_phoneLease is not null)
         {
             _phoneCts?.Cancel();
+            return;
+        }
+
+        if (_service.AutoImport.IsImporting)
+        {
+            _service.AutoImport.Cancel();
             return;
         }
 

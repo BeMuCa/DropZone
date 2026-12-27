@@ -42,6 +42,7 @@ public sealed class TransferService : IAsyncDisposable
         Settings = settings;
         _phone = phone ?? new MediaDevicesPhoneSource();
         Thumbnails = new ThumbnailLoader(_phone, () => Phone.IsBusy);
+        AutoImport = new AutoImporter(_phone, settings, Phone);
         settings.EnsureFolders();
         ExampleScripts.SeedIfEmpty(settings.ScriptsFolder);
 
@@ -416,6 +417,8 @@ public sealed class TransferService : IAsyncDisposable
 
     public ThumbnailLoader Thumbnails { get; }
 
+    public AutoImporter AutoImport { get; }
+
     public PhoneStatus PhoneStatus() => _phone.Status();
 
     /// <summary>
@@ -436,6 +439,7 @@ public sealed class TransferService : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        AutoImport.Dispose();
         _discovery?.Dispose();
         if (_receiver is not null) await _receiver.DisposeAsync();
         _certificate.Dispose();

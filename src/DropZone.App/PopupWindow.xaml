@@ -477,6 +477,16 @@
                                 <ProgressBar x:Name="PhoneProgress" Height="4" Margin="0,9,0,0"
                                              Visibility="Collapsed" Foreground="{StaticResource Accent}"
                                              Background="#3A3D42" BorderThickness="0"/>
+                                <Grid Margin="0,9,0,0" ToolTip="Once each time an iPhone is attached and unlocked: everything not imported yet">
+                                    <TextBlock Text="Import by itself when attached" Style="{StaticResource Muted}"
+                                               VerticalAlignment="Center"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <CheckBox x:Name="AutoPhotosSwitch" Content="Photos" Foreground="#9AA0A6" FontSize="11"
+                                                  Checked="AutoImport_Changed" Unchecked="AutoImport_Changed"/>
+                                        <CheckBox x:Name="AutoVideosSwitch" Content="Videos" Foreground="#9AA0A6" FontSize="11"
+                                                  Margin="10,0,0,0" Checked="AutoImport_Changed" Unchecked="AutoImport_Changed"/>
+                                    </StackPanel>
+                                </Grid>
                             </StackPanel>
                         </Border>
 
