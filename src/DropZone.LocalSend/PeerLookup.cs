@@ -30,6 +30,15 @@ public static class PeerLookup
     }
 
     /// <summary>
+    /// Devices found on the network together with those added by address. Without encryption a fingerprint
+    /// is only a claim, so it does not stand in for the encrypted device it belongs to.
+    /// </summary>
+    public static IReadOnlyList<Peer> WithAdded(this IEnumerable<Peer> found, IEnumerable<Peer> added) =>
+        found.Concat(added).GroupBy(peer => peer.Fingerprint, StringComparer.OrdinalIgnoreCase)
+            .Select(same => same.FirstOrDefault(peer => peer.Protocol == "https") ?? same.First())
+            .ToList();
+
+    /// <summary>
     /// Announces us and listens for a while, for a process that does not listen all the time. Devices
     /// answer to the port of the receiver, which belongs to the tray app if it runs, so this also asks
     /// every address around ours.

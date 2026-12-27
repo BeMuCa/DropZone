@@ -390,11 +390,7 @@ public static class DropZoneTools
         int seconds, CancellationToken cancellationToken)
     {
         var (peers, bindFailure) = await PeerLookup.DiscoverAsync(Self(), Identity, seconds, cancellationToken);
-
-        // Without encryption a fingerprint is only a claim, so it does not stand in for a device added before.
-        var known = peers.Concat(AddedByAddress.Values).GroupBy(peer => peer.Fingerprint)
-            .Select(same => same.FirstOrDefault(peer => peer.Protocol == "https") ?? same.First());
-        return (known.ToList(), bindFailure);
+        return (peers.WithAdded(AddedByAddress.Values), bindFailure);
     }
 
     static string Describe(IReadOnlyList<Peer> peers) =>
