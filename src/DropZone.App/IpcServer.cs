@@ -223,7 +223,7 @@ public sealed class IpcServer(TransferService service) : IDisposable
                 var reply = await service.AskAsync(peer, command, TimeSpan.FromSeconds(10));
 
                 return new IpcResponse(true, reply ??
-                    $"Asked for \"{command}\" to {peer.Alias}, which did not answer. It runs the script only if " +
+                    $"No answer from {peer.Alias} to \"{command}\". It runs the script only if " +
                     "that script is ticked for remote start there.");
             }
 
