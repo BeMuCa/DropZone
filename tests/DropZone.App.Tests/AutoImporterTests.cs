@@ -154,6 +154,18 @@ public sealed class AutoImporterTests : IDisposable
     }
 
     [Fact]
+    public async Task Stopped_during_the_last_copy_it_does_not_start_again()
+    {
+        _phone.Unread = 1;
+        _phone.Library.RemoveAll(i => i.Name != "a.HEIC");
+        _importer.Progress += stage => { if (stage?.Contains("(1/1)") == true) _importer.Cancel(); };
+
+        await Look(Ready, Ready);
+
+        Assert.Equal(["Phone: import stopped"], _results);
+    }
+
+    [Fact]
     public async Task Can_be_stopped()
     {
         _phone.OnScan = () => { Assert.True(_importer.IsImporting); _importer.Cancel(); };

@@ -161,6 +161,9 @@ public sealed class AutoImporter(IPhoneSource source, Settings settings, PhoneGa
             _import = null;
         }
 
+        // Stop during the last copy ends no differently from Stop before it.
+        if (import.IsCancellationRequested) return ($"{phone}: import stopped", true);
+
         if (copied > 0)
         {
             _fruitless = 0;
