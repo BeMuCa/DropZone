@@ -45,7 +45,7 @@ public sealed class ScriptRunTests : IDisposable
             "$l = 'x' * 1MB; 1..4 | % { [Console]::Out.Write($l); [Console]::Error.Write($l) }; [Console]::Out.Write(\"`nend\")"));
 
         Assert.Equal(0, run.ExitCode);
-        Assert.EndsWith("end", run.Output);
+        Assert.Contains("\nend", run.Output); // the rest of stderr may still arrive after it
         Assert.InRange(run.Output.Length, 1, OutputTail.Capacity + 100);
     }
 
