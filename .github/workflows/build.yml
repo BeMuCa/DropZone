@@ -36,6 +36,11 @@ jobs:
       - name: Test
         run: dotnet test DropZone.slnx --configuration Release --no-build --verbosity normal
 
+      # A tag v1.2.3 becomes version 1.2.3, which the update button compares.
+      - name: Take the version from the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: '"Version=$($env:GITHUB_REF_NAME.TrimStart(''v''))" >> $env:GITHUB_ENV'
+
       - name: Publish
         run: >
           dotnet publish src/DropZone.App/DropZone.App.csproj
@@ -59,6 +64,20 @@ jobs:
           Copy-Item install.ps1 publish/
           Copy-Item uninstall.ps1 publish/
           Copy-Item README.md publish/
+
+      - name: Install the build, then again over a program that is running
+        shell: powershell
+        run: |
+          $dir = "$env:RUNNER_TEMP\DropZone"
+          & publish\install.ps1 -InstallDir $dir -Quiet
+          Copy-Item "$env:SystemRoot\System32\ping.exe" "$dir\DropZone.Mcp.exe" -Force
+          $running = Start-Process "$dir\DropZone.Mcp.exe" '-n 60 127.0.0.1' -PassThru
+          & publish\install.ps1 -InstallDir $dir -Quiet
+          if ($running.HasExited) { throw 'The running program ended, so this proved nothing' }
+          foreach ($name in 'DropZone.App.exe', 'DropZone.Mcp.exe') {
+            if ((Get-FileHash "$dir\$name").Hash -ne (Get-FileHash "publish\$name").Hash) { throw "$name was not replaced" }
+          }
+          $running | Stop-Process
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

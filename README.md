@@ -59,6 +59,7 @@ DropZone is **not** a fork of LocalSend. It is an independent implementation of 
 - Command line for finding devices, sending files and text, and importing from the iPhone, with `--json`
 - Tray panel that can be pinned open, optional start with Windows
 - Installs without administrator rights
+- Updates itself from GitHub releases with a button, see [below](#updates)
 
 ## Install
 
@@ -79,6 +80,16 @@ one `HKCU\...\Run` entry.
 ```powershell
 winget install Microsoft.DotNet.DesktopRuntime.10
 ```
+
+## Updates
+
+**More → Check for updates** asks GitHub for the latest release. If there is a newer one, the button
+becomes **Install**: DropZone downloads it, compares its SHA-256 with the one GitHub names, quits, runs
+the installer that came with it and starts again. Nothing is asked or downloaded without a click.
+A file that is just being received is broken off by the restart.
+
+To make a release, push a tag: `git tag v1.2.3 && git push origin v1.2.3`. GitHub builds, tests and
+publishes it with that version.
 
 ## Uninstall
 
@@ -452,8 +463,8 @@ The status line at the bottom of the panel shows which addresses are actually jo
 
 ## Known gaps
 
-- The cable path's `MediaDevicesPhoneSource` has **not** been verified against a real
-  unlocked iPhone yet. Everything above it is covered by tests using a fake source.
+- The cable path was tried with one real, unlocked iPhone: detecting it, listing the newest files,
+  thumbnails, and importing three files. Locking or unplugging it halfway is only tested with a fake source.
 - The iPhone shortcut has **not** been built on a real iPhone. The requests are tested with an
   ordinary HTTP client.
 - Interoperability is tested against the official LocalSend **CLI**, not against the phone apps.

@@ -763,6 +763,17 @@
                                     </Grid>
                                 </StackPanel>
                             </Border>
+
+                            <Border Style="{StaticResource Card}">
+                                <Grid>
+                                    <StackPanel>
+                                        <TextBlock Text="Updates" Style="{StaticResource SectionTitle}" Margin="0"/>
+                                        <TextBlock x:Name="UpdateText" Style="{StaticResource Muted}" Margin="0,3,140,0"/>
+                                    </StackPanel>
+                                    <Button x:Name="UpdateButton" Style="{StaticResource Ghost}" Content="Check for updates"
+                                            HorizontalAlignment="Right" VerticalAlignment="Center" Click="Update_Click"/>
+                                </Grid>
+                            </Border>
                         </StackPanel>
                     </ScrollViewer>
                 </TabItem>

@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
+using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
@@ -60,6 +61,7 @@ public partial class PopupWindow : Window
         RuleList.ItemsSource = _rules;
         foreach (var rule in service.Settings.FilingRules) _rules.Add(rule.Copy());
         InterpreterList.ItemsSource = _interpreters;
+        UpdateText.Text = $"Version {Updater.Current}";
 
         _service.AutoImport.Progress += stage => Dispatcher.BeginInvoke(() => ShowAutoImport(stage));
         _runTimer.Tick += (_, _) => RefreshRuns();
@@ -920,6 +922,51 @@ public partial class PopupWindow : Window
         _service.Settings.Save();
         RefreshSwitches();
         StatusLine.Text = "New token. Shortcuts with the old one no longer work.";
+    }
+
+    static readonly HttpClient UpdateHttp = new() { Timeout = TimeSpan.FromMinutes(10) };
+    readonly Updater _updater = new(UpdateHttp);
+    Release? _release;
+
+    /// <summary>The first click looks for a release, the second installs it.</summary>
+    async void Update_Click(object sender, RoutedEventArgs e)
+    {
+        UpdateButton.IsEnabled = false;
+        try
+        {
+            if (_release is null)
+            {
+                UpdateText.Text = "Asking GitHub…";
+                _release = await _updater.FindNewerAsync(Updater.Current);
+                if (_release is null)
+                {
+                    UpdateText.Text = $"Version {Updater.Current} is up to date";
+                    return;
+                }
+
+                UpdateText.Text = $"Version {_release.Version} is available, this is {Updater.Current}. DropZone restarts to install it.";
+                UpdateButton.Content = "Install";
+                return;
+            }
+
+            if (_sendCts is not null || _service.Phone.IsBusy)
+            {
+                UpdateText.Text = "A transfer is running. Install the update when it has finished.";
+                return;
+            }
+
+            UpdateText.Text = $"Downloading version {_release.Version}…";
+            Updater.StartInstaller(await _updater.DownloadAsync(_release));
+            Application.Current.Shutdown();
+        }
+        catch (Exception ex)
+        {
+            UpdateText.Text = $"The update failed: {ex.Message}";
+        }
+        finally
+        {
+            UpdateButton.IsEnabled = true;
+        }
     }
 
     void Hotkey_LostFocus(object sender, RoutedEventArgs e) => SaveHotkey();

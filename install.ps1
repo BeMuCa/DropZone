@@ -29,6 +29,7 @@ Write-Host "DropZone installer" -ForegroundColor Cyan
 # --- locate the build -------------------------------------------------------
 if (-not $Source) {
     $candidates = @(
+        $PSScriptRoot, # an unpacked release
         (Join-Path $PSScriptRoot 'artifact'),
         (Join-Path $PSScriptRoot 'src\DropZone.App\bin\Release\net10.0-windows\win-x64\publish'),
         (Join-Path $PSScriptRoot 'publish')
@@ -90,7 +91,19 @@ if (-not (Test-Path $root)) {
 
 # --- copy -------------------------------------------------------------------
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-Copy-Item -Path (Join-Path $Source '*') -Destination $InstallDir -Recurse -Force
+# Windows does not overwrite a running program but lets it be renamed, and Claude may be
+# running DropZone.Mcp.exe right now. What is still in use is removed by the next install.
+Get-ChildItem $InstallDir -Filter '*.old' | Remove-Item -Force -ErrorAction SilentlyContinue
+$replaced = @(Get-ChildItem $InstallDir -Filter '*.exe' |
+    ForEach-Object { @{ Old = Rename-Item $_.FullName "$($_.Name).$([guid]::NewGuid().ToString('N')).old" -PassThru; Path = $_.FullName } })
+try {
+    Copy-Item -Path (Join-Path $Source '*') -Destination $InstallDir -Recurse -Force
+} catch {
+    # A full disk, say, must not leave the user without the version they had.
+    $replaced | ForEach-Object { Move-Item $_.Old.FullName $_.Path -Force }
+    throw
+}
+Get-ChildItem $InstallDir -Filter '*.old' | Remove-Item -Force -ErrorAction SilentlyContinue
 Say "installed to $InstallDir"
 
 # The uninstaller belongs next to the program, not wherever the zip was unpacked -
