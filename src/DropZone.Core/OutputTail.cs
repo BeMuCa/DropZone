@@ -14,18 +14,15 @@ sealed class OutputTail
     const string Dropped = "… (earlier output dropped)\n";
 
     static readonly Encoding Utf8 = new UTF8Encoding(false, throwOnInvalidBytes: true);
-    static readonly Encoding Console = ConsoleEncoding();
+
+    /// <summary>Some cultures have no console code page of their own; any one-byte encoding will do then.</summary>
+    static readonly Encoding Console =
+        CodePagesEncodingProvider.Instance.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage) ?? Encoding.Latin1;
 
     readonly byte[] _buffer = new byte[2 * Capacity];
     readonly Lock _gate = new();
     int _length;
     bool _dropped;
-
-    static Encoding ConsoleEncoding()
-    {
-        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        return Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
-    }
 
     public void Append(ReadOnlySpan<byte> chunk)
     {

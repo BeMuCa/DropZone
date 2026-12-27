@@ -269,7 +269,7 @@ public static class DropZoneTools
         {
             registry.Run(script, arguments);
         }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or Win32Exception)
         {
             return $"Could not start {script.Name}: {ex.Message}";
         }
