@@ -38,6 +38,23 @@ public class PeerProbeTests
         Assert.Null(await new PeerProbe(Info(there, "there"), there).FindAsync(IPAddress.Loopback, port));
     }
 
+    [Fact]
+    public async Task A_message_carries_an_address_that_can_be_answered()
+    {
+        var port = FreePort();
+        var there = SelfSignedCertificate.Create("there");
+        var here = SelfSignedCertificate.Create("here");
+        ReceivedText? got = null;
+
+        await using var receiver = new LocalSendReceiver(Info(there, "there"), there);
+        receiver.TextReceived += text => got = text;
+        await receiver.StartAsync(port);
+        await new LocalSendSender(Info(here, "here"), here).SendTextAsync(
+            new Peer("there", SelfSignedCertificate.FingerprintOf(there), IPAddress.Loopback, port, "https"), "hi");
+
+        Assert.Equal("127.0.0.1", got?.RemoteAddress);
+    }
+
     static int FreePort()
     {
         using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);

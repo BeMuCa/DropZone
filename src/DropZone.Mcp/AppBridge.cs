@@ -32,11 +32,21 @@ static class AppBridge
         await using var writer = new StreamWriter(pipe, leaveOpen: true) { AutoFlush = true };
         using var reader = new StreamReader(pipe, leaveOpen: true);
 
-        await writer.WriteLineAsync(DropZoneIpc.Write(new IpcRequest(command, arguments)));
+        string? line;
+        try
+        {
+            await writer.WriteLineAsync(DropZoneIpc.Write(new IpcRequest(command, arguments)));
+            line = await reader.ReadLineAsync(cancellationToken);
+        }
+        catch (IOException)
+        {
+            line = null;
+        }
 
-        var line = await reader.ReadLineAsync(cancellationToken);
-
-        return line is null ? null : DropZoneIpc.Read<IpcResponse>(line);
+        // Not null: the caller would do the same thing again here, and the app may have done it already.
+        return line is null
+            ? new IpcResponse(false, "The app closed before it answered. It may have carried this out already.")
+            : DropZoneIpc.Read<IpcResponse>(line);
     }
 
     public static string Text(IpcResponse response) => response.Ok ? response.Text : $"DropZone: {response.Text}";

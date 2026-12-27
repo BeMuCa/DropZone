@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -99,10 +100,10 @@ public sealed class LocalSendReceiver : IAsyncDisposable
         app.MapPost(LocalSendProtocol.RegisterPath, async (HttpContext ctx) =>
         {
             if (await ReadAsync<DeviceInfo>(ctx) is { } info && !IsImpersonating(ctx, info) &&
-                ctx.Connection.RemoteIpAddress is { } address)
+                Unmapped(ctx.Connection.RemoteIpAddress) is { } address)
             {
                 PeerRegistered?.Invoke(new Peer(
-                    info.Alias, info.Fingerprint, address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address,
+                    info.Alias, info.Fingerprint, address,
                     info.Port ?? LocalSendProtocol.DefaultPort, info.Protocol ?? "https"));
             }
 
@@ -336,8 +337,11 @@ public sealed class LocalSendReceiver : IAsyncDisposable
         Download = _self.Download
     };
 
-    static string RemoteAddress(HttpContext ctx) =>
-        ctx.Connection.RemoteIpAddress?.ToString() ?? "";
+    static string RemoteAddress(HttpContext ctx) => Unmapped(ctx.Connection.RemoteIpAddress)?.ToString() ?? "";
+
+    /// <summary>We listen on both IP versions at once, where 10.0.0.5 shows up as ::ffff:10.0.0.5.</summary>
+    static IPAddress? Unmapped(IPAddress? address) =>
+        address is { IsIPv4MappedToIPv6: true } ? address.MapToIPv4() : address;
 
     public async ValueTask DisposeAsync()
     {

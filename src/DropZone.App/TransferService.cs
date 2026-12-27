@@ -296,14 +296,18 @@ public sealed class TransferService : IAsyncDisposable
         await ReplyAsync(message, report);
     }
 
+    /// <summary>A device that takes a reply and never answers must not hold up the next one.</summary>
+    static readonly TimeSpan ReplyLimit = TimeSpan.FromSeconds(30);
+
     static readonly TimeSpan[] ReportRetries = [.. new[] { 2, 5, 10, 20, 30 }.Select(s => TimeSpan.FromSeconds(s))];
 
     /// <summary>Answers the device that sent a command, using the address the request arrived on.</summary>
+    /// <returns>False when the device was busy and the reply is worth repeating.</returns>
     async Task<bool> ReplyAsync(ReceivedText message, string text)
     {
         try
         {
-            if (!System.Net.IPAddress.TryParse(message.RemoteAddress, out var address)) return false;
+            if (!System.Net.IPAddress.TryParse(message.RemoteAddress, out var address)) return true;
 
             var peer = new Peer(
                 message.Sender.Alias,
@@ -312,14 +316,19 @@ public sealed class TransferService : IAsyncDisposable
                 message.Sender.Port ?? LocalSendProtocol.DefaultPort,
                 message.Sender.Protocol ?? "https");
 
-            await SendTextAsync(peer, text, recordInHistory: false);
-            return true;
+            using var limit = new CancellationTokenSource(ReplyLimit);
+            await new LocalSendSender(_self, _certificate).SendTextAsync(peer, text, limit.Token);
+        }
+        catch (PeerBusyException)
+        {
+            return false;
         }
         catch (Exception)
         {
             // A reply is a courtesy; failing to deliver it must not affect the command itself.
-            return false;
         }
+
+        return true;
     }
 
     /// <summary>

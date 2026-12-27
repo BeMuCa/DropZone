@@ -5,6 +5,10 @@ using System.Net.Sockets;
 using System.Text;
 using DropZone.Core;
 using DropZone.LocalSend;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 
 namespace DropZone.App.Tests;
 
@@ -58,6 +62,55 @@ public sealed class RemoteMessageTests : IAsyncLifetime
     {
         for (var i = 0; i < 200 && _onPhone.Count < count; i++) await Task.Delay(50);
         return _onPhone.ToArray();
+    }
+
+    [Fact]
+    public async Task A_phone_that_fails_is_not_asked_again()
+    {
+        _service.Scripts.Create("quick.cmd", "@echo done");
+        _service.Scripts.SetRemoteEnabled("quick.cmd", true);
+        var refusals = 0;
+        _phone.Pin = () => throw new InvalidOperationException($"unavailable {++refusals}");
+
+        await Say("quick");
+        await Task.Delay(1500);
+        _phone.Pin = () => null;
+        await Task.Delay(500);
+
+        Assert.Equal(2, refusals);
+        Assert.Empty(_onPhone);
+    }
+
+    [Fact]
+    public async Task A_busy_phone_gets_the_report_a_little_later()
+    {
+        _service.Scripts.Create("quick.cmd", "@echo done");
+        _service.Scripts.SetRemoteEnabled("quick.cmd", true);
+
+        // Takes "started", is busy showing it, then takes the report.
+        var answers = new Queue<int>([204, 409, 204]);
+        var asked = new ConcurrentQueue<string>();
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = Path.GetTempPath() });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        await using var phone = builder.Build();
+        phone.MapPost(LocalSendProtocol.PrepareUploadPath, async (HttpContext context) =>
+        {
+            var request = await context.Request.ReadFromJsonAsync<PrepareUploadRequest>(LocalSendJson.Options);
+            asked.Enqueue(request!.Files.Values.Single().Preview!);
+            context.Response.StatusCode = answers.Dequeue();
+        });
+        await phone.StartAsync();
+
+        await _service.HandleTextAsync(new ReceivedText("quick", new DeviceInfo
+        {
+            Alias = "phone", Fingerprint = _phoneInfo.Fingerprint, Protocol = "http", Port = new Uri(phone.Urls.Single()).Port
+        }, "127.0.0.1", true));
+        for (var i = 0; i < 200 && asked.Count < 3; i++) await Task.Delay(50);
+
+        Assert.Equal("DropZone: started quick.", asked.First());
+        Assert.Equal(3, asked.Count);
+        Assert.All(asked.Skip(1), text => Assert.StartsWith("DropZone: script ended: quick, exit code 0", text));
     }
 
     [Fact]

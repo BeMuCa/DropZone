@@ -16,6 +16,9 @@ public class SendRejectedException(string reason) : Exception(reason);
 public sealed class PinRequiredException(bool wrongPin)
     : SendRejectedException(wrongPin ? "Wrong PIN." : "The other device asks for a PIN.");
 
+/// <summary>The one refusal that is worth another try.</summary>
+public sealed class PeerBusyException() : SendRejectedException("The other device is busy with another transfer.");
+
 /// <summary>
 /// The sending half: prepare-upload to negotiate a session, then one POST per file.
 /// </summary>
@@ -131,7 +134,7 @@ public sealed class LocalSendSender(DeviceInfo self, X509Certificate2 identity)
             case HttpStatusCode.Unauthorized: throw new PinRequiredException(wrongPin: !string.IsNullOrEmpty(pin));
             case HttpStatusCode.Forbidden: throw new SendRejectedException("The other device declined the transfer.");
             case HttpStatusCode.Conflict:
-                throw new SendRejectedException("The other device is busy with another transfer.");
+                throw new PeerBusyException();
             case HttpStatusCode.TooManyRequests:
                 throw new SendRejectedException("Too many wrong PINs. The other device has locked us out.");
         }
