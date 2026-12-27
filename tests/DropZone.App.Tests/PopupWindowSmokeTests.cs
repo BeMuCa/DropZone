@@ -179,6 +179,36 @@ public class PopupWindowSmokeTests
     }
 
     [Fact]
+    public async Task A_row_whose_thumbnail_was_given_up_loads_it_again()
+    {
+        var phone = new FakePhone
+        {
+            Picture = Convert.FromBase64String("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+        };
+        var loader = new ThumbnailLoader(phone, () => false);
+        var rows = Enumerable.Range(0, ThumbnailLoader.MaxKept + 1)
+            .Select(i => new MediaRow(new MtpItem($"p{i}", $"{i}.HEIC", 0, null), loader)).ToList();
+        async Task Loads(MediaRow row)
+        {
+            var changed = new TaskCompletionSource();
+            row.PropertyChanged += (_, _) => changed.TrySetResult();
+            Assert.Null(row.Thumbnail);
+            await changed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.NotNull(row.Thumbnail);
+        }
+
+        var gone = new TaskCompletionSource();
+        await Loads(rows[0]);
+        rows[0].PropertyChanged += (_, _) => gone.TrySetResult();
+        foreach (var row in rows.Skip(1)) await Loads(row);
+        await gone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(rows.Count, phone.Asked.Count);
+        await Loads(rows[0]);
+        Assert.Equal(rows.Count + 1, phone.Asked.Count);
+    }
+
+    [Fact]
     public void Service_creates_the_folder_layout()
     {
         var root = Path.Combine(Path.GetTempPath(), $"dropzone-layout-{Guid.NewGuid():N}");

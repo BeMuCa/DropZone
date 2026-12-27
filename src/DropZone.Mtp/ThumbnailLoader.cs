@@ -10,16 +10,20 @@ public sealed class ThumbnailLoader(IPhoneSource source, Func<bool> phoneIsBusy)
     /// <summary>More than fits on screen. Older requests belong to rows scrolled past long ago.</summary>
     public const int MaxWaiting = 60;
 
+    /// <summary>A library has thousands. Older pictures belong to rows scrolled past, which ask again when they are back.</summary>
+    public const int MaxKept = 300;
+
     static readonly TimeSpan BusyPause = TimeSpan.FromMilliseconds(300);
 
     readonly Lock _gate = new();
     readonly LinkedList<(MtpItem Item, Action<byte[]?> Loaded, Action Dropped)> _waiting = new();
+    readonly Queue<Action> _kept = new();
     bool _working;
 
     /// <summary>
     /// Calls back on another thread: <paramref name="loaded"/> with the picture, or null when the phone
     /// has none; <paramref name="dropped"/> when it is worth asking again: newer requests pushed this one
-    /// out, or the phone was locked or gone.
+    /// out, the phone was locked or gone, or, after <paramref name="loaded"/>, too many newer pictures came.
     /// </summary>
     public void Request(MtpItem item, Action<byte[]?> loaded, Action dropped)
     {
@@ -46,7 +50,11 @@ public sealed class ThumbnailLoader(IPhoneSource source, Func<bool> phoneIsBusy)
     /// <summary>Forgets what is waiting, for a list that is about to be replaced.</summary>
     public void Clear()
     {
-        lock (_gate) _waiting.Clear();
+        lock (_gate)
+        {
+            _waiting.Clear();
+            _kept.Clear();
+        }
     }
 
     async Task WorkAsync()
@@ -80,6 +88,16 @@ public sealed class ThumbnailLoader(IPhoneSource source, Func<bool> phoneIsBusy)
             }
 
             next.Loaded(picture);
+            if (picture is null) continue;
+
+            Action? oldest = null;
+            lock (_gate)
+            {
+                _kept.Enqueue(next.Dropped);
+                if (_kept.Count > MaxKept) oldest = _kept.Dequeue();
+            }
+
+            oldest?.Invoke();
         }
     }
 }
