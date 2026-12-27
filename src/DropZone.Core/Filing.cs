@@ -32,7 +32,11 @@ public sealed class FilingRule
     }
 
     /// <summary>Apple devices may send ä as a and two dots; Windows keyboards type one character.</summary>
-    static string Plain(string text) => text.Trim().Normalize();
+    static string Plain(string text)
+    {
+        try { return text.Trim().Normalize(); }
+        catch (ArgumentException) { return text.Trim(); } // not valid Unicode, which a sender can put in a name
+    }
 
     static bool NameMatches(string name, string pattern) =>
         pattern.AsSpan().IndexOfAny('*', '?') >= 0

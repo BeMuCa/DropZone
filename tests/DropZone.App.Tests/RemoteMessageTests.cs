@@ -153,6 +153,21 @@ public sealed class RemoteMessageTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_folder_message_can_be_the_first_thing_to_pair_for(bool yes)
+    {
+        _service.Settings.PairedDevices.Clear();
+        _service.AskPerson = (_, _) => Task.FromResult(yes);
+        await SendFromPhoneAsync("contract.pdf");
+
+        await Say("folder Contracts");
+
+        Assert.Equal(yes, _service.Settings.IsPaired(_phoneInfo.Fingerprint));
+        Assert.Equal(yes, File.Exists(Path.Combine(_service.Settings.ReceivedFolder, "Contracts", "contract.pdf")));
+    }
+
+    [Theory]
     [InlineData(false, true)]
     [InlineData(true, false)]
     public async Task Without_pairing_or_proof_it_is_only_a_message(bool paired, bool verified)

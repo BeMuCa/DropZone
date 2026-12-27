@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -97,6 +98,7 @@ public partial class PopupWindow : Window
         RefreshRuns();
         RefreshPhoneStatus();
         StatusLine.Text = (Application.Current as App)?.StartupMessage
+                          ?? RuleProblem()
                           ?? DescribeNetwork();
     }
 
@@ -426,13 +428,19 @@ public partial class PopupWindow : Window
 
     void SaveRules()
     {
+        if (RuleProblem() is { } problem) StatusLine.Text = problem;
+        if (JsonSerializer.Serialize<IEnumerable<FilingRule>>(_rules) ==
+            JsonSerializer.Serialize<IEnumerable<FilingRule>>(_service.Settings.FilingRules)) return;
+
         _service.Settings.FilingRules = _rules.Select(r => r.Copy()).ToList();
         _service.Settings.Save();
-
-        var wrong = _rules.FirstOrDefault(r =>
-            r.Folder.Trim().Length > 0 && !SafeFolder.TryResolve(_service.Settings.ReceivedFolder, r.Folder.Trim(), out _));
-        if (wrong is not null) StatusLine.Text = $"\"{wrong.Folder}\" cannot be used as a folder name";
     }
+
+    string? RuleProblem() =>
+        _rules.FirstOrDefault(r => r.Folder.Trim().Length > 0 &&
+                                   !SafeFolder.TryResolve(_service.Settings.ReceivedFolder, r.Folder.Trim(), out _)) is { } wrong
+            ? $"\"{wrong.Folder}\" cannot be used as a folder name"
+            : null;
 
     async void ApplyReceiveToggle(bool wanted)
     {

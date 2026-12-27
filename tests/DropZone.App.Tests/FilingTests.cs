@@ -130,6 +130,12 @@ public sealed class FilingTests : IDisposable
         Assert.Equal("Contracts", FilingRule.FolderFor(
             [Rule("Vertr\u00e4ge", "", "", "Contracts")], "Vertra\u0308ge.pdf", "phone"));
 
+    [Theory]
+    [InlineData("\uFFFE.pdf")]
+    [InlineData("\uD800.pdf")]
+    public void A_name_that_is_no_proper_text_can_still_be_filed(string name) =>
+        Assert.Equal("Documents", FilingRule.FolderFor([Rule("", "pdf", "", "Documents")], name, "phone"));
+
     [Fact]
     public void Rules_file_each_file_and_the_history_knows_where()
     {
