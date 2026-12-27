@@ -27,6 +27,15 @@ DropZone is **not** a fork of LocalSend. It is an independent implementation of 
 - History with names, size, date and time
 - Receiving can be switched off
 
+**iPhone shortcuts and clipboard** (all off by default)
+
+- Send from the iPhone's share sheet straight into a folder: tap "Contract" or "Invoice", done,
+  see [below](#iphone-shortcuts)
+- A shortcut can list the folders, and start a script and show its output
+- Protected by a token that can be renewed; plain HTTP, so only for networks you trust or a VPN
+- A hotkey sends the clipboard (text, files or an image) to the device you last sent to
+- Text from paired devices goes straight into this PC's clipboard
+
 **iPhone by cable**
 
 - Import photos and videos without iTunes, newest first, all or only the selected ones
@@ -86,7 +95,7 @@ entry. Everything DropZone writes lives in exactly two places:
 
 ## Using it
 
-The tray icon opens a panel in the corner with four tabs.
+The tray icon opens a panel in the corner with five tabs.
 
 - **Send** — pick a device, add files or folders (button or drag-and-drop), Send. **Scan** also
   asks every address around yours, and **IP…** adds a device by hand. The text box below
@@ -104,6 +113,7 @@ The tray icon opens a panel in the corner with four tabs.
 - **Scripts** — everything in `Scripts/`, each with a parameter box, Run, Edit and a
   per-script Remote toggle. **Last runs** shows how each run ended and what it printed, and
   stops one that is still going.
+- **More** — requests from [iPhone shortcuts](#iphone-shortcuts), and the [clipboard](#clipboard).
 
 📌 pins the panel open when it loses focus. Turn it on before dragging files in — otherwise
 the drag steals focus and the panel hides mid-drag.
@@ -151,7 +161,8 @@ Three things must all be true before anything executes:
 1. **Remote start** is on in the Scripts tab (off by default)
 2. that specific script has **Remote** ticked (off by default)
 3. the device is **paired**. The first time one asks, DropZone asks you; its certificate is
-   remembered, so another device cannot pass itself off as it
+   remembered, so another device cannot pass itself off as it. For an
+   [iPhone shortcut](#iphone-shortcuts) the token takes the place of pairing
 
 Anything else is an ordinary message. A word matching no enabled script does nothing, and
 only the **first line** is ever considered, so a pasted document cannot smuggle a command in
@@ -182,6 +193,98 @@ started; a program whose own parent has already gone is not found that way. Scri
 a window, so nobody can answer a prompt: a batch file with `pause` waits until you stop it, other
 scripts read an empty input. Closing DropZone does not end a running script, but nobody reads its
 output any more, which can make it fail.
+
+## iPhone shortcuts
+
+Switched on in the **More** tab, DropZone answers a few plain HTTP requests, so that the Shortcuts
+app on the iPhone can file things without the LocalSend app. The tab shows the address, port 53318
+unless you change `ShortcutPort` in `settings.json`, and the token every request needs. Windows may
+ask whether DropZone may be reached from the network.
+
+> **This is not encrypted.** Shortcuts is expected to refuse the self-signed certificate DropZone
+> has, so these requests use plain HTTP. Anyone who can listen on the network can read the files and
+> the token, and with the token do everything below. Use it only in a network you trust, or through
+> a VPN, and never forward the port on your router.
+
+The token takes the place of the PIN, of the question before a transfer and of pairing: whoever has
+it is let in. It works whether or not **Receiving** is on. After five wrong tokens an address has
+to wait five minutes.
+
+### The requests
+
+Every request carries the header `Authorization: Bearer <token>`. Every answer is JSON; errors, and
+the answers to an upload and a script, have a `message` that a shortcut can show.
+
+| Request | Body | Answer |
+|---|---|---|
+| `POST /upload` | a form (`multipart/form-data`): one or more files, and optionally a text field `folder` | `message`, `files`: where each one is now, below `Received` |
+| `GET /folders` | | `folders`: the folders below `Received`, such as `Invoices` and `Invoices/2026`, without the dated ones |
+| `POST /run` | JSON: `{"command": "Timer 5"}`, a script name and its parameter, as in a message | `status`, `exitCode`, `output`, `message` |
+
+```powershell
+curl.exe -H "Authorization: Bearer <token>" -F "folder=Invoices" -F "file=@C:\a.pdf" http://<PC address>:53318/upload
+curl.exe -H "Authorization: Bearer <token>" http://<PC address>:53318/folders
+Invoke-RestMethod http://<PC address>:53318/run -Method Post -ContentType application/json `
+  -Headers @{ Authorization = 'Bearer <token>' } -Body '{"command": "Timer 5"}'
+```
+
+- **Files:** a new folder is created, an existing file is never overwritten. Without `folder` the
+  [filing rules](#where-received-files-go) apply; their sender is `Shortcut`. An upload that breaks
+  off leaves nothing behind.
+- **Scripts:** only with **Remote start** on and that script ticked **Remote**. The answer comes when
+  the script has ended, or after 45 seconds with the status `running`; it then goes on, and
+  **Last runs** shows how it ended. The other statuses are `finished`, `stopped` and
+  `failed, exit code 1`.
+- **Refusals:** 400 the request makes no sense or the folder name is not allowed, 401 token missing
+  or wrong, 403 script not allowed or a request from a web page, 404 no such script, 429 too many
+  wrong tokens.
+
+### "Contract or invoice?" in the share sheet
+
+**Not tried on a real iPhone yet.** The requests are tested, the steps are written from knowledge of
+the app, and names may differ a little between iOS versions.
+
+1. In the **More** tab switch on **iPhone shortcuts**. Get the token to the phone, for example by
+   sending it as a message from the Send tab.
+2. On the iPhone open **Shortcuts**, tap **+** and name the shortcut `To the PC`.
+3. In its details (ⓘ) switch on **Show in Share Sheet**. At the top it now says that it receives
+   input; limit that to **Files**, **Images**, **Media** and **PDFs**.
+4. Add **Choose from Menu** with the entries `Contract` and `Invoice`.
+5. Under `Contract` add a **Text** action with `Contracts`, under `Invoice` one with `Invoices`.
+   These are the folder names.
+6. After **End Menu** add **Set Variable**, name `Folder`, value **Menu Result**.
+7. Add **Repeat with Each** over **Shortcut Input**, and inside it **Get Contents of URL**:
+   - URL `http://<PC address>:53318/upload`, with the address from the **More** tab
+   - Method **POST**
+   - Headers: `Authorization` with the value `Bearer <token>`
+   - Request Body **Form**, with a **Text** field `folder` = variable **Folder**, and a **File**
+     field `file` = **Repeat Item**
+8. Still inside the loop add **Get Dictionary Value** for the key `message` in **Contents of URL**,
+   and **Show Notification** with it.
+
+Now share a file or a photo, tap **To the PC** and choose. The first time iOS asks whether the
+shortcut may connect to that address and the local network. Each file is a request and a history
+entry of its own.
+
+To choose from the folders that really exist, replace steps 4 to 6: **Get Contents of URL** for
+`http://<PC address>:53318/folders` with the same header, **Get Dictionary Value** for `folders`,
+**Choose from List**, and **Set Variable** `Folder` to the chosen item.
+
+The address of the PC can change; a fixed one is set in the router.
+
+## Clipboard
+
+Both are in the **More** tab and off until you set them.
+
+- **Hotkey**, written like `Ctrl+Alt+V`: sends the clipboard to the device you last sent something to
+  from the Send tab. Files go before text and text before an image, which is sent as PNG. The device
+  has to be visible, so on a phone LocalSend has to be open. A notification says what was sent
+  where, or why not; pressing the hotkey again while it is sending cancels. On keyboards with
+  AltGr, avoid Ctrl+Alt with a key that types something with AltGr.
+- **Received text into the clipboard:** replaces what is there, only for **paired** devices. A
+  device is paired the first time it asks for a [script](#what-may-run) or a
+  [folder](#where-received-files-go). Commands and the answers of another DropZone are left out, and
+  so is text over 8 KB, which arrives as a file.
 
 ## Driving it from Claude
 
@@ -335,13 +438,18 @@ The status line at the bottom of the panel shows which addresses are actually jo
   certificate's SHA-256 ("fingerprint") rather than a CA chain.
 - This PC's own certificate is kept in `%APPDATA%\DropZone\identity.pfx`. Both sides check the
   other's fingerprint against the certificate actually presented.
+- Requests from [iPhone shortcuts](#iphone-shortcuts) are off by default and not encrypted. The token
+  has 128 random bits, is compared in fixed time and is stored in `settings.json`. Requests with an
+  `Origin` header, which browsers send for web pages, are refused.
 - Remote script execution is off by default at two independent levels, and limited to paired
-  devices. Batch scripts refuse arguments containing `& | < > ^ %`, which `cmd` would execute.
+  devices and the holder of the shortcut token. Batch scripts refuse arguments containing `& | < > ^ %`, which `cmd` would execute.
 
 ## Known gaps
 
 - The cable path's `MediaDevicesPhoneSource` has **not** been verified against a real
   unlocked iPhone yet. Everything above it is covered by tests using a fake source.
+- The iPhone shortcut has **not** been built on a real iPhone. The requests are tested with an
+  ordinary HTTP client.
 - Interoperability is tested against the official LocalSend **CLI**, not against the phone apps.
   Set `LOCALSEND_CLI` to its path to run those tests locally.
 - `list_remote_scripts` and `run_remote_script` have **not** been exercised against a second
